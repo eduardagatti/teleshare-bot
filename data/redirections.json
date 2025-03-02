@@ -1,0 +1,27 @@
+{
+    "905452585845": {
+        "teste": {
+            "sources": [
+                "-1002365146347"
+            ],
+            "destinations": [
+                "-1002409186923"
+            ],
+            "filters": {
+                "text": false,
+                "photo": false,
+                "video": false,
+                "audio": false,
+                "document": false,
+                "sticker": false,
+                "animation": false,
+                "voice": false,
+                "forward": false,
+                "reply": false
+            },
+            "transformations": {},
+            "active": true,
+            "created_at": "2025-03-01T20:23:42.659096"
+        }
+    }
+}
