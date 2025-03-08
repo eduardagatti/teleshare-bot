@@ -216,6 +216,7 @@ async def setup_message_handlers(client, storage):
             return
         
         message = event.message
+        grouped_id = getattr(message, 'grouped_id', None)
         
         for redir_id, config in redirections.items():
             if chat_id not in config["sources"]:
@@ -225,6 +226,63 @@ async def setup_message_handlers(client, storage):
             if message.id in redirected_messages.get(chat_id, {}):
                 for dest_id, sent_msg_id in redirected_messages[chat_id][message.id].items():
                     try:
+                        # Verificar se a mensagem faz parte de um álbum
+                        if grouped_id:
+                            # Encontrar todas as mensagens deste álbum
+                            album_messages = []
+                            album_sent_ids = []
+                            
+                            # Buscar todas as mensagens do álbum no rastreamento
+                            for src_msg_id, destinations in redirected_messages[chat_id].items():
+                                if dest_id in destinations:
+                                    # Recuperar a mensagem original
+                                    try:
+                                        src_msg = await client.get_messages(int(chat_id), ids=src_msg_id)
+                                        if src_msg and getattr(src_msg, 'grouped_id', None) == grouped_id:
+                                            album_messages.append(src_msg)
+                                            album_sent_ids.append(destinations[dest_id])
+                                    except Exception as e:
+                                        logger.error(f"Erro ao recuperar mensagem original {src_msg_id}: {e}")
+                            
+                            if album_messages:
+                                # Se temos mais de uma mensagem, reenviar todo o álbum
+                                files = []
+                                caption = None
+                                
+                                # Usar a legenda atualizada
+                                if message.text:
+                                    if config.get("transformations", {}).get("text"):
+                                        caption = await apply_text_transformations(message.text, config["transformations"]["text"])
+                                    else:
+                                        caption = message.text
+                                
+                                # Obter a mídia de todas as mensagens do álbum
+                                for msg in album_messages:
+                                    files.append(msg.media)
+                                
+                                # Reenviar o álbum completo
+                                new_sent_messages = await client.send_file(
+                                    int(dest_id),
+                                    file=files,
+                                    caption=caption,
+                                    album=True
+                                )
+                                
+                                # Excluir as mensagens antigas
+                                await client.delete_messages(int(dest_id), album_sent_ids)
+                                
+                                # Atualizar o rastreamento
+                                for idx, src_msg in enumerate(album_messages):
+                                    if isinstance(new_sent_messages, list):
+                                        if idx < len(new_sent_messages):
+                                            redirected_messages[chat_id][src_msg.id][dest_id] = new_sent_messages[idx].id
+                                    else:
+                                        redirected_messages[chat_id][src_msg.id][dest_id] = new_sent_messages.id
+                                
+                                logger.info(f"Álbum editado reenviado para {dest_id} via {redir_id}")
+                                continue
+                        
+                        # Tratamento para mensagens individuais (sem grouped_id)
                         if message.text and not message.media:
                             if config.get("transformations", {}).get("text"):
                                 transformed_text = await apply_text_transformations(message.text, config["transformations"]["text"])
