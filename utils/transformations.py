@@ -70,11 +70,18 @@ async def add_watermark_to_image(image_data, watermark_text):
         draw.text((x+2, y+2), watermark_text, font=font, fill=(0, 0, 0, 128))
         draw.text((x, y), watermark_text, font=font, fill=(255, 255, 255, 200))
         
-        # Converter de volta para bytes
+        # Converter para BytesIO e dar um nome ao arquivo
         output = BytesIO()
         image.save(output, format='JPEG')
+        output.name = 'photo.jpg'  # Importante: dar um nome ao arquivo
         output.seek(0)
-        return output.read()
+        
+        # Retornar o objeto BytesIO, não os bytes brutos
+        return output
     except Exception as e:
         print(f"Erro ao adicionar marca d'água: {e}")
-        return image_data
+        # Criar um BytesIO dos dados originais em caso de erro
+        output = BytesIO(image_data)
+        output.name = 'photo.jpg'
+        output.seek(0)
+        return output
