@@ -19,7 +19,9 @@
                 "forward": false,
                 "reply": false
             },
-            "transformations": {},
+            "transformations": {
+                "text": {}
+            },
             "active": true,
             "created_at": "2025-03-01T20:23:42.659096"
         }
