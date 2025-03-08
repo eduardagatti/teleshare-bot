@@ -101,7 +101,24 @@ async def setup_message_handlers(client, storage):
                                     else:
                                         caption = album_msg.text
                                 
-                                files.append(album_msg.media)
+                                # Verificar se é uma imagem e se há watermark configurado
+                                if hasattr(album_msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
+                                    try:
+                                        # Baixar a imagem
+                                        image_bytes = await client.download_media(album_msg.media, bytes)
+                                        # Aplicar marca d'água
+                                        watermarked_image = await add_watermark_to_image(
+                                            image_bytes, 
+                                            config["transformations"]["watermark"]
+                                        )
+                                        # Usar a imagem com marca d'água
+                                        files.append(watermarked_image)
+                                        logger.info(f"Marca d'água aplicada a imagem em álbum")
+                                    except Exception as e:
+                                        logger.error(f"Erro ao aplicar marca d'água: {e}")
+                                        files.append(album_msg.media)
+                                else:
+                                    files.append(album_msg.media)
                             
                             # Enviar o álbum
                             sent_messages = await client.send_file(
@@ -147,12 +164,42 @@ async def setup_message_handlers(client, storage):
                     
                     # Tratar mídia
                     elif message.media:
-                        sent_message = await client.send_file(
-                            int(dest_id),
-                            file=message.media,
-                            caption=message.text if message.text else None,
-                            reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
-                        )
+                        # Verificar se é uma imagem e se há watermark configurado
+                        if hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
+                            try:
+                                # Baixar a imagem
+                                image_bytes = await client.download_media(message.media, bytes)
+                                # Aplicar marca d'água
+                                watermarked_image = await add_watermark_to_image(
+                                    image_bytes, 
+                                    config["transformations"]["watermark"]
+                                )
+                                # Enviar com marca d'água
+                                sent_message = await client.send_file(
+                                    int(dest_id),
+                                    file=watermarked_image,
+                                    caption=message.text if message.text else None,
+                                    reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                                )
+                                logger.info(f"Imagem com marca d'água enviada para {dest_id} via {redir_id}")
+                            except Exception as e:
+                                logger.error(f"Erro ao aplicar marca d'água: {e}")
+                                # Fallback para envio normal se houver erro
+                                sent_message = await client.send_file(
+                                    int(dest_id),
+                                    file=message.media,
+                                    caption=message.text if message.text else None,
+                                    reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                                )
+                        else:
+                            # Envio normal sem marca d'água
+                            sent_message = await client.send_file(
+                                int(dest_id),
+                                file=message.media,
+                                caption=message.text if message.text else None,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                            )
+                        
                         if hasattr(message.media, 'photo'):
                             logger.info(f"Foto enviada para {dest_id} via {redir_id}")
                         elif hasattr(message.media, 'document'):
@@ -258,7 +305,24 @@ async def setup_message_handlers(client, storage):
                                 
                                 # Obter a mídia de todas as mensagens do álbum
                                 for msg in album_messages:
-                                    files.append(msg.media)
+                                    # Verificar se é uma imagem e se há watermark configurado
+                                    if hasattr(msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
+                                        try:
+                                            # Baixar a imagem
+                                            image_bytes = await client.download_media(msg.media, bytes)
+                                            # Aplicar marca d'água
+                                            watermarked_image = await add_watermark_to_image(
+                                                image_bytes, 
+                                                config["transformations"]["watermark"]
+                                            )
+                                            # Usar a imagem com marca d'água
+                                            files.append(watermarked_image)
+                                            logger.info(f"Marca d'água aplicada a imagem em álbum editado")
+                                        except Exception as e:
+                                            logger.error(f"Erro ao aplicar marca d'água em álbum editado: {e}")
+                                            files.append(msg.media)
+                                    else:
+                                        files.append(msg.media)
                                 
                                 # Reenviar o álbum completo
                                 new_sent_messages = await client.send_file(
@@ -295,12 +359,39 @@ async def setup_message_handlers(client, storage):
                             )
                             logger.info(f"Mensagem {sent_msg_id} editada em {dest_id} com texto: {transformed_text}")
                         elif message.media:
-                            # Para mídia editada, reenvia e deleta a antiga
-                            new_sent_message = await client.send_file(
-                                int(dest_id),
-                                file=message.media,
-                                caption=message.text if message.text else None
-                            )
+                            # Verificar se é uma imagem e se há watermark configurado
+                            if hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
+                                try:
+                                    # Baixar a imagem
+                                    image_bytes = await client.download_media(message.media, bytes)
+                                    # Aplicar marca d'água
+                                    watermarked_image = await add_watermark_to_image(
+                                        image_bytes, 
+                                        config["transformations"]["watermark"]
+                                    )
+                                    # Enviar com marca d'água
+                                    new_sent_message = await client.send_file(
+                                        int(dest_id),
+                                        file=watermarked_image,
+                                        caption=message.text if message.text else None
+                                    )
+                                    logger.info(f"Imagem editada com marca d'água reenviada para {dest_id}")
+                                except Exception as e:
+                                    logger.error(f"Erro ao aplicar marca d'água em imagem editada: {e}")
+                                    # Fallback para envio normal
+                                    new_sent_message = await client.send_file(
+                                        int(dest_id),
+                                        file=message.media,
+                                        caption=message.text if message.text else None
+                                    )
+                            else:
+                                # Para mídia editada sem marca d'água, reenvia e deleta a antiga
+                                new_sent_message = await client.send_file(
+                                    int(dest_id),
+                                    file=message.media,
+                                    caption=message.text if message.text else None
+                                )
+                            
                             await client.delete_messages(int(dest_id), [sent_msg_id])
                             redirected_messages[chat_id][message.id][dest_id] = new_sent_message.id
                             logger.info(f"Mídia editada reenviada para {dest_id} como {new_sent_message.id} via {redir_id}")
