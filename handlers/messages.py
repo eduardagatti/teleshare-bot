@@ -3,11 +3,17 @@ from telethon import events
 from utils.filters import should_filter_message, filter_by_keyword
 from utils.transformations import apply_text_transformations, add_watermark_to_image
 from io import BytesIO
+from telethon.tl.custom import Message
+from collections import defaultdict
+import asyncio
 
 logger = logging.getLogger(__name__)
 
 # Dicionário para rastrear mensagens redirecionadas: {chat_origem: {msg_id_origem: {chat_destino: msg_id_destino}}}
 redirected_messages = {}
+
+# Dicionário para rastrear mensagens de álbum pendentes
+albums_pending = defaultdict(list)
 
 async def setup_message_handlers(client, storage):
     logger.info("Configurando manipuladores de mensagens para o cliente")
@@ -35,6 +41,9 @@ async def setup_message_handlers(client, storage):
         message = event.message
         logger.info(f"Processando mensagem de chat_id: {chat_id}")
         
+        # Verificar se a mensagem faz parte de um grupo de mídia (álbum)
+        grouped_id = getattr(message, 'grouped_id', None)
+        
         for redir_id, config in redirections.items():
             logger.info(f"Verificando redirecionamento: {redir_id}")
             if not config.get("active", True):
@@ -59,6 +68,68 @@ async def setup_message_handlers(client, storage):
             if chat_id not in redirected_messages:
                 redirected_messages[chat_id] = {}
             
+            # Se a mensagem faz parte de um álbum, armazenar para processamento posterior
+            if grouped_id:
+                album_key = f"{chat_id}_{grouped_id}_{redir_id}"
+                albums_pending[album_key].append((message, config))
+                
+                # Esperar um pouco para coletar todas as mensagens do álbum
+                await asyncio.sleep(0.5)
+                
+                # Verificar se já processamos este álbum
+                if f"{album_key}_processed" in albums_pending:
+                    continue
+                    
+                # Marcar como processado para evitar duplicações
+                albums_pending[f"{album_key}_processed"] = True
+                
+                # Processar o álbum
+                album_messages = albums_pending[album_key]
+                
+                # Se tivermos mensagens suficientes no álbum, enviar como grupo
+                if len(album_messages) > 1:
+                    for dest_id in config["destinations"]:
+                        try:
+                            # Preparar arquivos e legenda (usar a legenda da primeira mensagem)
+                            files = []
+                            caption = None
+                            
+                            for idx, (album_msg, _) in enumerate(album_messages):
+                                if idx == 0 and album_msg.text:
+                                    if config.get("transformations", {}).get("text"):
+                                        caption = await apply_text_transformations(album_msg.text, config["transformations"]["text"])
+                                    else:
+                                        caption = album_msg.text
+                                
+                                files.append(album_msg.media)
+                            
+                            # Enviar o álbum
+                            sent_messages = await client.send_file(
+                                int(dest_id),
+                                file=files,
+                                caption=caption,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
+                                album=True  # Importante para enviar como álbum
+                            )
+                            
+                            # Atualizar o rastreamento para todas as mensagens do álbum
+                            for idx, (album_msg, _) in enumerate(album_messages):
+                                redirected_messages[chat_id][album_msg.id] = redirected_messages[chat_id].get(album_msg.id, {})
+                                if isinstance(sent_messages, list):
+                                    if idx < len(sent_messages):
+                                        redirected_messages[chat_id][album_msg.id][dest_id] = sent_messages[idx].id
+                                else:
+                                    redirected_messages[chat_id][album_msg.id][dest_id] = sent_messages.id
+                            
+                            logger.info(f"Álbum com {len(files)} mídia(s) enviado para {dest_id} via {redir_id}")
+                        except Exception as e:
+                            logger.error(f"Erro ao enviar álbum para {dest_id}: {e}")
+                    
+                    # Limpar os dados do álbum processado
+                    del albums_pending[album_key]
+                    continue  # Pular o processamento individual
+            
+            # Processamento para mensagens individuais (sem grouped_id ou álbuns já processados)
             for dest_id in config["destinations"]:
                 try:
                     # Tratar texto puro (sem mídia)
