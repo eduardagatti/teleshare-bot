@@ -115,38 +115,36 @@ async def adjust_entities(original_text, transformed_text, entities):
     if not entities or original_text == transformed_text:
         return entities
     
-    new_entities = []
-    orig_len = len(original_text)
-    trans_len = len(transformed_text)
+    # Remover caracteres de formatação do texto original para cálculo correto
+    clean_text = original_text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
     
+    # Se o texto transformado é igual ao original sem formatação, ajustar entidades
+    if clean_text == transformed_text:
+        adjusted = []
+        for entity in entities:
+            entity_text = original_text[entity.offset:entity.offset + entity.length]
+            clean_entity_text = entity_text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+            # Encontrar a posição no texto limpo
+            new_offset = clean_text.find(clean_entity_text)
+            if new_offset != -1:
+                new_length = len(clean_entity_text)
+                adjusted.append(type(entity)(offset=new_offset, length=new_length))
+        return adjusted if adjusted else None
+    
+    # Caso o texto tenha sido transformado de outra forma, tentar ajustar proporcionalmente
+    adjusted = []
     for entity in entities:
-        entity_type = entity.__class__.__name__
-        offset = entity.offset
-        length = entity.length
-        
-        # Se a transformação não altera o comprimento do texto na região da entidade,
-        # podemos tentar ajustar proporcionalmente
-        if orig_len == 0 or trans_len == 0:
+        entity_text = original_text[entity.offset:entity.offset + entity.length]
+        clean_entity_text = entity_text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+        if clean_entity_text in transformed_text:
+            new_offset = transformed_text.find(clean_entity_text)
+            new_length = len(clean_entity_text)
+            adjusted.append(type(entity)(offset=new_offset, length=new_length))
+        else:
+            # Se não encontrar, ignorar a entidade
             continue
-        
-        # Calcular novas posições proporcionais (simplificado)
-        new_offset = int((offset / orig_len) * trans_len)
-        new_length = int((length / orig_len) * trans_len)
-        
-        # Garantir que as posições sejam válidas
-        if new_offset + new_length > trans_len:
-            new_length = trans_len - new_offset
-        
-        if new_length <= 0:
-            continue
-        
-        # Criar uma nova entidade com as posições ajustadas
-        new_entity = entity.__class__(offset=new_offset, length=new_length)
-        if hasattr(entity, 'url'):
-            new_entity.url = entity.url  # Preservar URL, se aplicável
-        new_entities.append(new_entity)
     
-    return new_entities if new_entities else None
+    return adjusted if adjusted else None
 
 async def setup_message_handlers(client, storage):
     logger.info("Configurando manipuladores de mensagens para o cliente")
@@ -225,13 +223,28 @@ async def setup_message_handlers(client, storage):
                                     caption = caption_msg.text
                                     entities = caption_msg.entities if hasattr(caption_msg, 'entities') else None
                                     logger.info(f"Enviando álbum para {dest_id} com legenda: '{caption}', Entidades: {entities}")
+                                    if entities:
+                                        for entity in entities:
+                                            logger.info(f"Entidade da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                                     if has_premium_features(caption_msg) or (entities and not config.get("transformations", {}).get("text")):
                                         logger.info("Preservando legenda premium ou formatada para álbum")
+                                        clean_caption = caption.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                        adjusted_entities = await adjust_entities(caption, clean_caption, entities)
+                                        caption = clean_caption
+                                        entities = adjusted_entities
+                                        if adjusted_entities:
+                                            for entity in adjusted_entities:
+                                                logger.info(f"Entidade ajustada da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                                     elif config.get("transformations", {}).get("text"):
                                         transformed_caption = await apply_text_transformations(caption_msg.text, config["transformations"]["text"])
-                                        entities = await adjust_entities(caption_msg.text, transformed_caption, entities)
-                                        caption = transformed_caption
-                                        logger.info(f"Legenda transformada: '{transformed_caption}', Entidades ajustadas: {entities}")
+                                        clean_caption = transformed_caption.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                        adjusted_entities = await adjust_entities(caption_msg.text, clean_caption, entities)
+                                        caption = clean_caption
+                                        entities = adjusted_entities
+                                        logger.info(f"Legenda transformada: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}")
+                                        if adjusted_entities:
+                                            for entity in adjusted_entities:
+                                                logger.info(f"Entidade ajustada da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                                     break
                             
                             for album_msg, _ in album_messages:
@@ -259,7 +272,7 @@ async def setup_message_handlers(client, storage):
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
                                 album=True
                             )
-                            logger.info(f"Álbum com {len(files)} mídia(s) e legenda enviado para {dest_id} via {redir_id}")
+                            logger.info(f"Álbum com {len(files)} mídia(s) e legenda enviado para {dest_id} via {redir_id} - Legenda enviada: '{caption}', Entidades: {entities}")
                             
                             for idx, (album_msg, _) in enumerate(album_messages):
                                 redirected_messages[chat_id][album_msg.id] = redirected_messages[chat_id].get(album_msg.id, {})
@@ -291,44 +304,70 @@ async def setup_message_handlers(client, storage):
                     if message.text and not message.media:
                         logger.info(f"Texto original: '{message.text}', Entidades: {entities}")
                         if is_premium or (entities and not config.get("transformations", {}).get("text")):
+                            if entities:
+                                for entity in entities:
+                                    logger.info(f"Entidade: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
+                            clean_text = message.text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                            adjusted_entities = await adjust_entities(message.text, clean_text, entities)
+                            if adjusted_entities:
+                                for entity in adjusted_entities:
+                                    logger.info(f"Entidade ajustada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                             sent_message = await client.send_message(
                                 int(dest_id),
-                                message.text,
-                                formatting_entities=entities,
-                                parse_mode=None,
-                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
-                            )
-                            logger.info(f"Mensagem premium ou formatada enviada para {dest_id} via {redir_id}")
-                        else:
-                            transformed_text = await apply_text_transformations(
-                                message.text, config.get("transformations", {}).get("text", {})
-                            ) if config.get("transformations", {}).get("text") else message.text
-                            adjusted_entities = await adjust_entities(message.text, transformed_text, entities)
-                            logger.info(f"Texto transformado: '{transformed_text}', Entidades ajustadas: {adjusted_entities}")
-                            sent_message = await client.send_message(
-                                int(dest_id),
-                                transformed_text,
+                                clean_text,
                                 formatting_entities=adjusted_entities if adjusted_entities else None,
                                 parse_mode=None,
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                             )
-                            logger.info(f"Texto enviado para {dest_id} via {redir_id}")
+                            logger.info(f"Mensagem premium ou formatada enviada para {dest_id} via {redir_id} - Texto enviado: '{clean_text}', Entidades: {adjusted_entities}")
+                        else:
+                            transformed_text = await apply_text_transformations(
+                                message.text, config.get("transformations", {}).get("text", {})
+                            ) if config.get("transformations", {}).get("text") else message.text
+                            clean_text = transformed_text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                            adjusted_entities = await adjust_entities(message.text, clean_text, entities)
+                            logger.info(f"Texto transformado: '{transformed_text}', Entidades ajustadas: {adjusted_entities}")
+                            if adjusted_entities:
+                                for entity in adjusted_entities:
+                                    logger.info(f"Entidade ajustada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
+                            sent_message = await client.send_message(
+                                int(dest_id),
+                                clean_text,
+                                formatting_entities=adjusted_entities if adjusted_entities else None,
+                                parse_mode=None,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                            )
+                            logger.info(f"Texto enviado para {dest_id} via {redir_id} - Texto enviado: '{clean_text}', Entidades: {adjusted_entities}")
                     
                     elif message.media:
                         caption = None
+                        entities = message.entities if hasattr(message, 'entities') else None
                         if message.text:
                             logger.info(f"Legenda original da mídia: '{message.text}', Entidades: {entities}")
                             if is_premium or (entities and not config.get("transformations", {}).get("text")):
-                                caption = message.text
+                                if entities:
+                                    for entity in entities:
+                                        logger.info(f"Entidade da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
+                                clean_caption = message.text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                adjusted_entities = await adjust_entities(message.text, clean_caption, entities)
+                                caption = clean_caption
+                                entities = adjusted_entities
+                                if adjusted_entities:
+                                    for entity in adjusted_entities:
+                                        logger.info(f"Entidade ajustada da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                                 logger.info("Preservando legenda premium ou formatada para mídia individual")
                             else:
                                 transformed_caption = await apply_text_transformations(
                                     message.text, config.get("transformations", {}).get("text", {})
                                 ) if config.get("transformations", {}).get("text") else message.text
-                                adjusted_entities = await adjust_entities(message.text, transformed_caption, entities)
-                                caption = transformed_caption
+                                clean_caption = transformed_caption.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                adjusted_entities = await adjust_entities(message.text, clean_caption, entities)
+                                caption = clean_caption
                                 entities = adjusted_entities
                                 logger.info(f"Legenda transformada: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}")
+                                if adjusted_entities:
+                                    for entity in adjusted_entities:
+                                        logger.info(f"Entidade ajustada da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                         
                         if hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
                             try:
@@ -461,16 +500,29 @@ async def setup_message_handlers(client, storage):
                                 if message.text:
                                     logger.info(f"Legenda original do álbum editado: '{message.text}', Entidades: {entities}")
                                     if is_premium or (entities and not config.get("transformations", {}).get("text")):
-                                        caption = message.text
+                                        if entities:
+                                            for entity in entities:
+                                                logger.info(f"Entidade da legenda do álbum editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
+                                        clean_caption = message.text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                        adjusted_entities = await adjust_entities(message.text, clean_caption, entities)
+                                        caption = clean_caption
+                                        entities = adjusted_entities
+                                        if adjusted_entities:
+                                            for entity in adjusted_entities:
+                                                logger.info(f"Entidade ajustada da legenda do álbum editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                                         logger.info("Preservando legenda premium ou formatada para álbum editado")
                                     else:
                                         transformed_caption = await apply_text_transformations(
                                             message.text, config.get("transformations", {}).get("text", {})
                                         ) if config.get("transformations", {}).get("text") else message.text
-                                        adjusted_entities = await adjust_entities(message.text, transformed_caption, entities)
-                                        caption = transformed_caption
+                                        clean_caption = transformed_caption.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                        adjusted_entities = await adjust_entities(message.text, clean_caption, entities)
+                                        caption = clean_caption
                                         entities = adjusted_entities
                                         logger.info(f"Legenda transformada do álbum: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}")
+                                        if adjusted_entities:
+                                            for entity in adjusted_entities:
+                                                logger.info(f"Entidade ajustada da legenda do álbum editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                                 
                                 for msg in album_messages:
                                     if hasattr(msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
@@ -519,44 +571,69 @@ async def setup_message_handlers(client, storage):
                         if message.text and not message.media:
                             logger.info(f"Texto original editado: '{message.text}', Entidades: {entities}")
                             if is_premium or (entities and not config.get("transformations", {}).get("text")):
+                                if entities:
+                                    for entity in entities:
+                                        logger.info(f"Entidade do texto editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
+                                clean_text = message.text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                adjusted_entities = await adjust_entities(message.text, clean_text, entities)
+                                if adjusted_entities:
+                                    for entity in adjusted_entities:
+                                        logger.info(f"Entidade ajustada do texto editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                                 await client.delete_messages(int(dest_id), [sent_msg_id])
                                 new_sent_message = await client.send_message(
                                     int(dest_id),
-                                    message.text,
-                                    formatting_entities=entities,
+                                    clean_text,
+                                    formatting_entities=adjusted_entities if adjusted_entities else None,
                                     parse_mode=None,
                                     reply_to=None
                                 )
                                 redirected_messages[chat_id][message.id][dest_id] = new_sent_message.id
-                                logger.info(f"Mensagem premium ou formatada recriada em {dest_id}")
+                                logger.info(f"Mensagem premium ou formatada recriada em {dest_id} - Texto enviado: '{clean_text}', Entidades: {adjusted_entities}")
                             else:
                                 transformed_text = await apply_text_transformations(
                                     message.text, config.get("transformations", {}).get("text", {})
                                 ) if config.get("transformations", {}).get("text") else message.text
-                                adjusted_entities = await adjust_entities(message.text, transformed_text, entities)
+                                clean_text = transformed_text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                adjusted_entities = await adjust_entities(message.text, clean_text, entities)
                                 logger.info(f"Texto transformado editado: '{transformed_text}', Entidades ajustadas: {adjusted_entities}")
+                                if adjusted_entities:
+                                    for entity in adjusted_entities:
+                                        logger.info(f"Entidade ajustada do texto editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                                 await client.edit_message(
                                     int(dest_id),
                                     sent_msg_id,
-                                    transformed_text,
+                                    clean_text,
                                     formatting_entities=adjusted_entities if adjusted_entities else None
                                 )
-                                logger.info(f"Mensagem {sent_msg_id} editada em {dest_id}")
+                                logger.info(f"Mensagem {sent_msg_id} editada em {dest_id} - Texto enviado: '{clean_text}', Entidades: {adjusted_entities}")
                         elif message.media:
                             caption = None
                             if message.text:
                                 logger.info(f"Legenda original da mídia editada: '{message.text}', Entidades: {entities}")
                                 if is_premium or (entities and not config.get("transformations", {}).get("text")):
-                                    caption = message.text
+                                    if entities:
+                                        for entity in entities:
+                                            logger.info(f"Entidade da legenda da mídia editada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
+                                    clean_caption = message.text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                    adjusted_entities = await adjust_entities(message.text, clean_caption, entities)
+                                    caption = clean_caption
+                                    entities = adjusted_entities
+                                    if adjusted_entities:
+                                        for entity in adjusted_entities:
+                                            logger.info(f"Entidade ajustada da legenda da mídia editada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                                     logger.info("Preservando legenda premium ou formatada para mídia editada")
                                 else:
                                     transformed_caption = await apply_text_transformations(
                                         message.text, config.get("transformations", {}).get("text", {})
                                     ) if config.get("transformations", {}).get("text") else message.text
-                                    adjusted_entities = await adjust_entities(message.text, transformed_caption, entities)
-                                    caption = transformed_caption
+                                    clean_caption = transformed_caption.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
+                                    adjusted_entities = await adjust_entities(message.text, clean_caption, entities)
+                                    caption = clean_caption
                                     entities = adjusted_entities
                                     logger.info(f"Legenda transformada da mídia: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}")
+                                    if adjusted_entities:
+                                        for entity in adjusted_entities:
+                                            logger.info(f"Entidade ajustada da legenda da mídia editada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
                             
                             if hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
                                 try:
