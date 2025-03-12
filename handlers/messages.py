@@ -26,17 +26,18 @@ def has_premium_features(message):
                 return True
     return False
 
-async def notify_bot(bot_client, user_id, message):
+async def notify_bot(bot_client, phone_number, message):
     """Envia uma notificação ao usuário via bot."""
-    logger.info(f"Tentando enviar notificação para user_id {user_id} com mensagem: {message}")
+    if not bot_client:
+        logger.error("bot_client não fornecido para enviar notificação!")
+        return
+        
     try:
-        if bot_client is None:
-            logger.error("bot_client não foi fornecido para enviar notificação!")
-            return
-        await bot_client.send_message(user_id, message)
-        logger.info(f"Notificação enviada com sucesso para {user_id}")
+        # Tenta enviar diretamente para o número de telefone do usuário
+        await bot_client.send_message(phone_number, message)
+        logger.info(f"Notificação enviada com sucesso para {phone_number}")
     except Exception as e:
-        logger.error(f"Erro ao enviar notificação para {user_id}: {e}")
+        logger.error(f"Erro ao enviar notificação para {phone_number}: {e}")
 
 async def setup_message_handlers(client, storage, bot_client=None):
     logger.info(f"Configurando manipuladores de mensagens para o cliente. bot_client fornecido: {bot_client is not None}")
@@ -248,9 +249,10 @@ async def setup_message_handlers(client, storage, bot_client=None):
                 
                 except Exception as e:
                     logger.error(f"Erro ao enviar mensagem para {dest_id}: {e}")
-                    error_msg = f"Ocorreu um erro ao enviar mensagem em: {dest_id}, este chat não está mais entre nós 👻"
+                    error_msg = f"⚠️ Ocorreu um erro ao enviar mensagem para o chat {dest_id}. Este chat parece estar inacessível: {str(e)}"
                     if bot_client:
-                        await notify_bot(bot_client, user_id, error_msg)
+                        # Usar o phone_number atual da sessão para enviar a notificação
+                        await notify_bot(bot_client, phone, error_msg)
                     continue
     
     @client.on(events.MessageDeleted)
