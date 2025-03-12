@@ -224,38 +224,38 @@ async def setup_message_handlers(client, storage):
                         # Para mensagens premium, tentamos enviar o texto original para manter os recursos
                         if is_premium:
                             try:
-                                # Enviar texto exatamente como recebido, sem transformações
-                                sent_message = await client.send_message(
+                                # Usar forward_messages para preservar COMPLETAMENTE os recursos premium
+                                sent_message = await client.forward_messages(
                                     int(dest_id),
-                                    message.text,  # Sempre usar o texto original
-                                    parse_mode=None,  # Importante: desativar qualquer processamento do texto
-                                    reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                                    message.id,
+                                    from_peer=int(chat_id)
                                 )
-                                logger.info(f"Texto com recursos premium enviado para {dest_id} via {redir_id}")
+                                logger.info(f"Mensagem premium encaminhada para {dest_id} via {redir_id}")
                             except Exception as e:
-                                logger.error(f"Erro ao enviar texto premium: {e}")
-                                # Fallback: tentar com entidades, se disponíveis
-                                if hasattr(message, 'entities') and message.entities:
+                                logger.error(f"Erro ao encaminhar mensagem premium: {e}")
+                                # Fallback: tentar o método anterior se o encaminhamento falhar
+                                try:
                                     sent_message = await client.send_message(
                                         int(dest_id),
                                         message.text,
-                                        formatting_entities=message.entities,
+                                        parse_mode=None,
                                         reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                                     )
-                                else:
-                                    # Último recurso: enviar como texto simples
+                                    logger.info(f"Texto premium enviado (fallback) para {dest_id} via {redir_id}")
+                                except Exception as e2:
+                                    logger.error(f"Erro no envio fallback: {e2}")
                                     sent_message = await client.send_message(
                                         int(dest_id),
                                         message.text,
                                         reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                                     )
                         else:
-                            # Mensagem normal, aplicar transformações normalmente
+                            # Código existente para mensagens normais (não-premium)
                             if config.get("transformations", {}).get("text"):
                                 transformed_text = await apply_text_transformations(message.text, config["transformations"]["text"])
                             else:
                                 transformed_text = message.text
-                            
+        
                             # Se a mensagem tem entidades de formatação normais
                             if hasattr(message, 'entities') and message.entities:
                                 sent_message = await client.send_message(
