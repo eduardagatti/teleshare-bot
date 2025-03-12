@@ -15,7 +15,7 @@ redirected_messages = {}
 # Dicionário para rastrear mensagens de álbum pendentes
 albums_pending = defaultdict(list)
 
-# Função para verificar se mensagem contém recursos premium (ajustada para foco em emojis customizados)
+# Função para verificar se mensagem contém recursos premium (foco em emojis customizados e efeitos)
 def has_premium_features(message):
     """
     Verifica se a mensagem contém recursos premium, como emojis customizados ou efeitos.
@@ -26,6 +26,7 @@ def has_premium_features(message):
             entity_type = getattr(entity, 'type', None) or entity.__class__.__name__
             # Foco em CustomEmoji e efeitos premium
             if 'CustomEmoji' in str(entity_type) or 'TextEffect' in str(entity_type):
+                logger.info(f"Recurso premium detectado: {entity_type}")
                 return True
     return False
 
@@ -101,10 +102,10 @@ async def setup_message_handlers(client, storage):
                 album_messages = albums_pending[album_key]
                 
                 # Se tivermos mensagens suficientes no álbum, enviar como grupo
-                if len(album_messages) > 1:
+                if len(album_messages) >= 1:  # Processar mesmo com uma única mídia, se necessário
                     for dest_id in config["destinations"]:
                         try:
-                            # Preparar arquivos e legenda (usar a legenda da última mensagem com texto, se disponível)
+                            # Preparar arquivos e legenda
                             files = []
                             caption = None
                             entities = None
@@ -115,14 +116,11 @@ async def setup_message_handlers(client, storage):
                                     caption = caption_msg.text
                                     entities = caption_msg.entities if hasattr(caption_msg, 'entities') else None
                                     if has_premium_features(caption_msg):
-                                        # Se for premium, preservar a legenda original
                                         caption = caption_msg.text
                                     elif config.get("transformations", {}).get("text"):
-                                        # Aplicar transformações apenas se não for premium
                                         caption = await apply_text_transformations(caption_msg.text, config["transformations"]["text"])
-                                    break  # Usa a primeira mensagem com legenda encontrada
+                                    break
                             
-                            # Preparar os arquivos de mídia
                             for album_msg, _ in album_messages:
                                 if hasattr(album_msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
                                     try:
@@ -139,19 +137,19 @@ async def setup_message_handlers(client, storage):
                                 else:
                                     files.append(album_msg.media)
                             
-                            # Enviar o álbum com a legenda e entidades corretamente associadas
+                            # Enviar o álbum
                             sent_messages = await client.send_file(
                                 int(dest_id),
                                 file=files,
                                 caption=caption,
-                                formatting_entities=entities if entities else None,  # Preserva entidades premium ou normais
-                                parse_mode=None if (caption_msg and has_premium_features(caption_msg)) else 'md',  # Desativa parse_mode para premium
+                                formatting_entities=entities if entities else None,
+                                parse_mode=None if (caption_msg and has_premium_features(caption_msg)) else 'md',
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
                                 album=True
                             )
                             logger.info(f"Álbum com {len(files)} mídia(s) e legenda enviado para {dest_id} via {redir_id}")
                             
-                            # Atualizar o rastreamento para todas as mensagens do álbum
+                            # Atualizar o rastreamento
                             for idx, (album_msg, _) in enumerate(album_messages):
                                 redirected_messages[chat_id][album_msg.id] = redirected_messages[chat_id].get(album_msg.id, {})
                                 if isinstance(sent_messages, list):
@@ -162,7 +160,7 @@ async def setup_message_handlers(client, storage):
                         
                         except Exception as e:
                             logger.error(f"Erro ao enviar álbum para {dest_id}: {e}")
-                            # Fallback para envio sem legenda em caso de erro crítico
+                            # Fallback para envio sem legenda
                             sent_messages = await client.send_file(
                                 int(dest_id),
                                 file=files,
@@ -171,40 +169,32 @@ async def setup_message_handlers(client, storage):
                             )
                             logger.info(f"Álbum com {len(files)} mídia(s) enviado (sem legenda) para {dest_id} via {redir_id}")
                         
-                        # Limpar os dados do álbum processado
-                        del albums_pending[album_key]
-                    continue  # Pular o processamento individual
+                        # Remover a chave do álbum apenas após o último destino
+                        if dest_id == config["destinations"][-1]:
+                            del albums_pending[album_key]
+                    continue
             
-            # Processamento para mensagens individuais (sem grouped_id ou álbuns já processados)
+            # Processamento para mensagens individuais
             for dest_id in config["destinations"]:
                 try:
-                    # Verificar se a mensagem contém recursos premium
                     is_premium = has_premium_features(message)
                     entities = message.entities if hasattr(message, 'entities') else None
                     
-                    # Tratar texto puro (sem mídia)
+                    # Texto puro
                     if message.text and not message.media:
                         if is_premium or entities:
-                            # Enviar mensagem nova preservando entidades premium
-                            try:
-                                sent_message = await client.send_message(
-                                    int(dest_id),
-                                    message.text,
-                                    formatting_entities=entities,  # Preserva emojis premium
-                                    parse_mode=None if is_premium else 'md',
-                                    reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
-                                )
-                                logger.info(f"Mensagem premium enviada como nova para {dest_id} via {redir_id}")
-                            except Exception as e:
-                                logger.error(f"Erro ao enviar mensagem premium: {e}")
-                                sent_message = await client.send_message(
-                                    int(dest_id),
-                                    message.text,
-                                    reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
-                                )
+                            sent_message = await client.send_message(
+                                int(dest_id),
+                                message.text,
+                                formatting_entities=entities,
+                                parse_mode=None if is_premium else 'md',
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                            )
+                            logger.info(f"Mensagem premium enviada como nova para {dest_id} via {redir_id}")
                         else:
-                            # Mensagens normais (sem premium)
-                            transformed_text = await apply_text_transformations(message.text, config.get("transformations", {}).get("text", {})) if config.get("transformations", {}).get("text") else message.text
+                            transformed_text = await apply_text_transformations(
+                                message.text, config.get("transformations", {}).get("text", {})
+                            ) if config.get("transformations", {}).get("text") else message.text
                             sent_message = await client.send_message(
                                 int(dest_id),
                                 transformed_text,
@@ -213,7 +203,7 @@ async def setup_message_handlers(client, storage):
                             )
                         logger.info(f"Texto enviado para {dest_id} via {redir_id}")
                     
-                    # Tratar mídia
+                    # Mídia
                     elif message.media:
                         premium_caption = is_premium
                         caption = None
@@ -221,15 +211,15 @@ async def setup_message_handlers(client, storage):
                             if premium_caption:
                                 caption = message.text
                             else:
-                                caption = await apply_text_transformations(message.text, config.get("transformations", {}).get("text", {})) if config.get("transformations", {}).get("text") else message.text
+                                caption = await apply_text_transformations(
+                                    message.text, config.get("transformations", {}).get("text", {})
+                                ) if config.get("transformations", {}).get("text") else message.text
                         
-                        # Verificar se é uma imagem e se há watermark configurado
                         if hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
                             try:
                                 image_bytes = await client.download_media(message.media, bytes)
                                 watermarked_image = await add_watermark_to_image(
-                                    image_bytes, 
-                                    config["transformations"]["watermark"]
+                                    image_bytes, config["transformations"]["watermark"]
                                 )
                                 sent_message = await client.send_file(
                                     int(dest_id),
@@ -275,7 +265,7 @@ async def setup_message_handlers(client, storage):
                         else:
                             logger.info(f"Mídia enviada para {dest_id} via {redir_id}")
                     
-                    # Armazenar o mapeamento da mensagem original para a redirecionada
+                    # Armazenar o mapeamento
                     redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(message.id, {})
                     redirected_messages[chat_id][message.id][dest_id] = sent_message.id
                 
@@ -354,15 +344,16 @@ async def setup_message_handlers(client, storage):
                                     if premium_caption:
                                         caption = message.text
                                     else:
-                                        caption = await apply_text_transformations(message.text, config.get("transformations", {}).get("text", {})) if config.get("transformations", {}).get("text") else message.text
+                                        caption = await apply_text_transformations(
+                                            message.text, config.get("transformations", {}).get("text", {})
+                                        ) if config.get("transformations", {}).get("text") else message.text
                                 
                                 for msg in album_messages:
                                     if hasattr(msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
                                         try:
                                             image_bytes = await client.download_media(msg.media, bytes)
                                             watermarked_image = await add_watermark_to_image(
-                                                image_bytes, 
-                                                config["transformations"]["watermark"]
+                                                image_bytes, config["transformations"]["watermark"]
                                             )
                                             files.append(watermarked_image)
                                             logger.info(f"Marca d'água aplicada a imagem em álbum editado")
@@ -422,7 +413,9 @@ async def setup_message_handlers(client, storage):
                                 redirected_messages[chat_id][message.id][dest_id] = new_sent_message.id
                                 logger.info(f"Mensagem premium recriada em {dest_id}")
                             else:
-                                transformed_text = await apply_text_transformations(message.text, config.get("transformations", {}).get("text", {})) if config.get("transformations", {}).get("text") else message.text
+                                transformed_text = await apply_text_transformations(
+                                    message.text, config.get("transformations", {}).get("text", {})
+                                ) if config.get("transformations", {}).get("text") else message.text
                                 await client.edit_message(
                                     int(dest_id),
                                     sent_msg_id,
@@ -437,14 +430,15 @@ async def setup_message_handlers(client, storage):
                                 if premium_caption:
                                     caption = message.text
                                 else:
-                                    caption = await apply_text_transformations(message.text, config.get("transformations", {}).get("text", {})) if config.get("transformations", {}).get("text") else message.text
+                                    caption = await apply_text_transformations(
+                                        message.text, config.get("transformations", {}).get("text", {})
+                                    ) if config.get("transformations", {}).get("text") else message.text
                             
                             if hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
                                 try:
                                     image_bytes = await client.download_media(message.media, bytes)
                                     watermarked_image = await add_watermark_to_image(
-                                        image_bytes, 
-                                        config["transformations"]["watermark"]
+                                        image_bytes, config["transformations"]["watermark"]
                                     )
                                     new_sent_message = await client.send_file(
                                         int(dest_id),
