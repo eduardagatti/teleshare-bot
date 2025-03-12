@@ -16,7 +16,7 @@ class TeleShare:
         self.storage = Storage(redirections_file, users_file)
         self.clients = {}  # Dicionário para armazenar clientes ativos
     
-    async def start_client(self, phone_number, bot_client=None):
+    async def start_client(self, phone_number):
         """Inicia um cliente para um número de telefone específico"""
         try:
             # Evita duplicação
@@ -37,8 +37,8 @@ class TeleShare:
             else:
                 await client.start()
             
-            # Configura manipuladores, passando o bot_client
-            await setup_message_handlers(client, self.storage, bot_client)
+            # Configura manipuladores
+            await setup_message_handlers(client, self.storage)
             # Não configuramos comandos aqui, pois eles são do bot
             
             # Armazena o cliente
@@ -59,19 +59,19 @@ class TeleShare:
             return True
         return False
     
-    async def start_all_clients(self, bot_client=None):
+    async def start_all_clients(self):
         """Inicia todos os clientes configurados"""
         phone_numbers = self.storage.redirections.keys()
         
         for phone in phone_numbers:
             if phone not in self.clients:
-                result = await self.start_client(phone, bot_client)
+                result = await self.start_client(phone)
                 if result is not True and result is not False:  # Retornou um client pendente
                     logger.info(f"Cliente {phone} aguardando código de autenticação.")
     
-    async def run(self, bot_client=None):
+    async def run(self):
         """Executa o TeleShare"""
-        await self.start_all_clients(bot_client)
+        await self.start_all_clients()
         
         try:
             while True:

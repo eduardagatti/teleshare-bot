@@ -43,9 +43,9 @@ async def main():
     
     logger.info(f"Bot TeleShare iniciado com token: {BOT_TOKEN[:10]}...")
     
-    # Executa o bot e o TeleShare simultaneamente, passando o bot_client
+    # Executa o bot e o TeleShare simultaneamente
     await asyncio.gather(
-        teleshare.run(bot_client),  # Passa o bot_client para o TeleShare
+        teleshare.run(),  # Gerencia clientes de usuário
         bot_client.run_until_disconnected()  # Responde como bot
     )
 
