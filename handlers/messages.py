@@ -6,6 +6,7 @@ from io import BytesIO
 from telethon.tl.custom import Message
 from collections import defaultdict
 import asyncio
+from telethon.errors.rpcerrorlist import ChatRestrictedError
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,14 @@ def has_premium_features(message):
                 return True
     return False
 
-async def setup_message_handlers(client, storage):
+async def notify_bot(bot_client, user_id, message):
+    """Envia uma notificação ao usuário via bot"""
+    try:
+        await bot_client.send_message(user_id, message)
+    except Exception as e:
+        logger.error(f"Erro ao enviar notificação ao bot para {user_id}: {e}")
+
+async def setup_message_handlers(client, storage, bot_client=None):
     logger.info("Configurando manipuladores de mensagens para o cliente")
     
     @client.on(events.NewMessage)
@@ -40,6 +48,7 @@ async def setup_message_handlers(client, storage):
         
         me = await client.get_me()
         phone = me.phone
+        user_id = me.id
         logger.info(f"Telefone do cliente: {phone}")
         
         redirections = storage.get_redirections(phone)
@@ -158,16 +167,30 @@ async def setup_message_handlers(client, storage):
                                 else:
                                     redirected_messages[chat_id][album_msg.id][dest_id] = sent_messages.id
                         
+                        except ChatRestrictedError as e:
+                            error_msg = f"Você não tem acesso a este chat ({dest_id})"
+                            logger.warning(f"Chat restrito {dest_id} ignorado: {e}")
+                            if bot_client:
+                                await notify_bot(bot_client, user_id, error_msg)
+                            continue
+                        
                         except Exception as e:
                             logger.error(f"Erro ao enviar álbum para {dest_id}: {e}")
+                            error_msg = f"Ocorreu um erro ao enviar mensagem em: {dest_id}, este chat não está mais entre nós 👻"
+                            if bot_client:
+                                await notify_bot(bot_client, user_id, error_msg)
                             # Fallback para envio sem legenda
-                            sent_messages = await client.send_file(
-                                int(dest_id),
-                                file=files,
-                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
-                                album=True
-                            )
-                            logger.info(f"Álbum com {len(files)} mídia(s) enviado (sem legenda) para {dest_id} via {redir_id}")
+                            try:
+                                sent_messages = await client.send_file(
+                                    int(dest_id),
+                                    file=files,
+                                    reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
+                                    album=True
+                                )
+                                logger.info(f"Álbum com {len(files)} mídia(s) enviado (sem legenda) para {dest_id} via {redir_id}")
+                            except Exception as fallback_e:
+                                logger.error(f"Fallback falhou para {dest_id}: {fallback_e}")
+                                continue
                         
                         # Remover a chave do álbum apenas após o último destino
                         if dest_id == config["destinations"][-1]:
@@ -269,8 +292,19 @@ async def setup_message_handlers(client, storage):
                     redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(message.id, {})
                     redirected_messages[chat_id][message.id][dest_id] = sent_message.id
                 
+                except ChatRestrictedError as e:
+                    error_msg = f"Você não tem acesso a este chat ({dest_id})"
+                    logger.warning(f"Chat restrito {dest_id} ignorado: {e}")
+                    if bot_client:
+                        await notify_bot(bot_client, user_id, error_msg)
+                    continue
+                
                 except Exception as e:
                     logger.error(f"Erro ao enviar mensagem para {dest_id}: {e}")
+                    error_msg = f"Ocorreu um erro ao enviar mensagem em: {dest_id}, este chat não está mais entre nós 👻"
+                    if bot_client:
+                        await notify_bot(bot_client, user_id, error_msg)
+                    continue
     
     @client.on(events.MessageDeleted)
     async def handle_deleted_message(event):
@@ -346,7 +380,7 @@ async def setup_message_handlers(client, storage):
                                     else:
                                         caption = await apply_text_transformations(
                                             message.text, config.get("transformations", {}).get("text", {})
-                                        ) if config.get("transformations", {}).get("text") else message.text
+                                        ) if config.get("transform。故", {}).get("text") else message.text
                                 
                                 for msg in album_messages:
                                     if hasattr(msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
