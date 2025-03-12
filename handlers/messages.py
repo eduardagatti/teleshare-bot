@@ -104,29 +104,29 @@ async def setup_message_handlers(client, storage):
                 if len(album_messages) > 1:
                     for dest_id in config["destinations"]:
                         try:
-                            # Preparar arquivos e legenda (usar a legenda da primeira mensagem)
+                            # Preparar arquivos e legenda (usar a legenda da última mensagem com texto, se disponível)
                             files = []
                             caption = None
                             entities = None
-                            first_msg = album_messages[0][0]
+                            caption_msg = None
+                            for msg, _ in album_messages:
+                                if msg.text:  # Usa a primeira mensagem com texto como base para a legenda
+                                    caption_msg = msg
+                                    caption = caption_msg.text
+                                    entities = caption_msg.entities if hasattr(caption_msg, 'entities') else None
+                                    if has_premium_features(caption_msg):
+                                        # Se for premium, preservar a legenda original
+                                        caption = caption_msg.text
+                                    elif config.get("transformations", {}).get("text"):
+                                        # Aplicar transformações apenas se não for premium
+                                        caption = await apply_text_transformations(caption_msg.text, config["transformations"]["text"])
+                                    break  # Usa a primeira mensagem com legenda encontrada
                             
-                            # Verificar se a legenda tem recursos premium
-                            premium_caption = has_premium_features(first_msg)
-                            if first_msg.text:
-                                if premium_caption:
-                                    caption = first_msg.text
-                                    entities = first_msg.entities if hasattr(first_msg, 'entities') else None
-                                else:
-                                    caption = await apply_text_transformations(first_msg.text, config.get("transformations", {}).get("text", {})) if config.get("transformations", {}).get("text") else first_msg.text
-                                    entities = first_msg.entities if hasattr(first_msg, 'entities') else None
-                            
-                            for idx, (album_msg, _) in enumerate(album_messages):
-                                # Verificar se é uma imagem e se há watermark configurado
+                            # Preparar os arquivos de mídia
+                            for album_msg, _ in album_messages:
                                 if hasattr(album_msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
                                     try:
-                                        # Baixar a imagem
                                         image_bytes = await client.download_media(album_msg.media, bytes)
-                                        # Aplicar marca d'água
                                         watermarked_image = await add_watermark_to_image(
                                             image_bytes, 
                                             config["transformations"]["watermark"]
@@ -139,37 +139,17 @@ async def setup_message_handlers(client, storage):
                                 else:
                                     files.append(album_msg.media)
                             
-                            # Enviar o álbum com ou sem entidades premium
-                            try:
-                                if premium_caption or entities:
-                                    sent_messages = await client.send_file(
-                                        int(dest_id),
-                                        file=files,
-                                        caption=caption,
-                                        formatting_entities=entities,  # Preserva entidades premium
-                                        parse_mode=None if premium_caption else 'md',
-                                        reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
-                                        album=True
-                                    )
-                                    logger.info(f"Álbum com legenda premium enviado para {dest_id}")
-                                else:
-                                    sent_messages = await client.send_file(
-                                        int(dest_id),
-                                        file=files,
-                                        caption=caption,
-                                        reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
-                                        album=True
-                                    )
-                            except Exception as e:
-                                logger.error(f"Erro ao enviar álbum: {e}")
-                                # Fallback para envio normal
-                                sent_messages = await client.send_file(
-                                    int(dest_id),
-                                    file=files,
-                                    caption=caption,
-                                    reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
-                                    album=True
-                                )
+                            # Enviar o álbum com a legenda e entidades corretamente associadas
+                            sent_messages = await client.send_file(
+                                int(dest_id),
+                                file=files,
+                                caption=caption,
+                                formatting_entities=entities if entities else None,  # Preserva entidades premium ou normais
+                                parse_mode=None if (caption_msg and has_premium_features(caption_msg)) else 'md',  # Desativa parse_mode para premium
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
+                                album=True
+                            )
+                            logger.info(f"Álbum com {len(files)} mídia(s) e legenda enviado para {dest_id} via {redir_id}")
                             
                             # Atualizar o rastreamento para todas as mensagens do álbum
                             for idx, (album_msg, _) in enumerate(album_messages):
@@ -179,13 +159,20 @@ async def setup_message_handlers(client, storage):
                                         redirected_messages[chat_id][album_msg.id][dest_id] = sent_messages[idx].id
                                 else:
                                     redirected_messages[chat_id][album_msg.id][dest_id] = sent_messages.id
-                            
-                            logger.info(f"Álbum com {len(files)} mídia(s) enviado para {dest_id} via {redir_id}")
+                        
                         except Exception as e:
                             logger.error(f"Erro ao enviar álbum para {dest_id}: {e}")
-                    
-                    # Limpar os dados do álbum processado
-                    del albums_pending[album_key]
+                            # Fallback para envio sem legenda em caso de erro crítico
+                            sent_messages = await client.send_file(
+                                int(dest_id),
+                                file=files,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
+                                album=True
+                            )
+                            logger.info(f"Álbum com {len(files)} mídia(s) enviado (sem legenda) para {dest_id} via {redir_id}")
+                        
+                        # Limpar os dados do álbum processado
+                        del albums_pending[album_key]
                     continue  # Pular o processamento individual
             
             # Processamento para mensagens individuais (sem grouped_id ou álbuns já processados)
