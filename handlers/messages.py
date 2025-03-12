@@ -26,18 +26,18 @@ def has_premium_features(message):
                 return True
     return False
 
-async def notify_bot(bot_client, phone_number, message):
+async def notify_bot(bot_client, user_identifier, message):
     """Envia uma notificação ao usuário via bot."""
     if not bot_client:
         logger.error("bot_client não fornecido para enviar notificação!")
         return
         
     try:
-        # Tenta enviar diretamente para o número de telefone do usuário
-        await bot_client.send_message(phone_number, message)
-        logger.info(f"Notificação enviada com sucesso para {phone_number}")
+        # Tenta enviar diretamente para o ID fixo do bot (seu chat com o bot)
+        await bot_client.send_message(7744741477, message)  # ID fixo do seu chat com o bot
+        logger.info(f"Notificação enviada com sucesso para o administrador")
     except Exception as e:
-        logger.error(f"Erro ao enviar notificação para {phone_number}: {e}")
+        logger.error(f"Erro ao enviar notificação: {e}")
 
 async def setup_message_handlers(client, storage, bot_client=None):
     logger.info(f"Configurando manipuladores de mensagens para o cliente. bot_client fornecido: {bot_client is not None}")
@@ -157,17 +157,17 @@ async def setup_message_handlers(client, storage, bot_client=None):
                                     redirected_messages[chat_id][album_msg.id][dest_id] = sent_messages.id
                         
                         except ChatRestrictedError as e:
-                            error_msg = f"Você não tem acesso a este chat ({dest_id})"
+                            error_msg = f"⚠️ ALERTA: Chat restrito ({dest_id}): {str(e)}"
                             logger.warning(f"Chat restrito {dest_id} ignorado: {e}")
                             if bot_client:
-                                await notify_bot(bot_client, user_id, error_msg)
+                                await notify_bot(bot_client, None, error_msg)
                             continue
                         
                         except Exception as e:
                             logger.error(f"Erro ao enviar álbum para {dest_id}: {e}")
-                            error_msg = f"Ocorreu um erro ao enviar mensagem em: {dest_id}, este chat não está mais entre nós 👻"
+                            error_msg = f"⚠️ Ocorreu um erro ao enviar mensagem para o chat {dest_id}. Este chat parece estar inacessível: {str(e)}"
                             if bot_client:
-                                await notify_bot(bot_client, user_id, error_msg)
+                                await notify_bot(bot_client, None, error_msg)
                             try:
                                 sent_messages = await client.send_file(
                                     int(dest_id),
@@ -195,7 +195,7 @@ async def setup_message_handlers(client, storage, bot_client=None):
                                 int(dest_id),
                                 message.text,
                                 formatting_entities=entities,
-                                parse_mode=None if is_premium else 'md',
+                                parse_mode=None,  # Importante: deve ser None para recursos premium
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                             )
                             logger.info(f"Mensagem premium enviada para {dest_id} via {redir_id}")
@@ -232,7 +232,7 @@ async def setup_message_handlers(client, storage, bot_client=None):
                                 file=message.media,
                                 caption=message.text,
                                 formatting_entities=entities if is_premium else None,
-                                parse_mode=None if is_premium else 'md',
+                                parse_mode=None,  # Importante: deve ser None para recursos premium
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                             )
                             logger.info(f"Mídia enviada para {dest_id} via {redir_id}")
@@ -241,18 +241,17 @@ async def setup_message_handlers(client, storage, bot_client=None):
                     redirected_messages[chat_id][message.id][dest_id] = sent_message.id
                 
                 except ChatRestrictedError as e:
-                    error_msg = f"Você não tem acesso a este chat ({dest_id})"
+                    error_msg = f"⚠️ ALERTA: Chat restrito ({dest_id}): {str(e)}"
                     logger.warning(f"Chat restrito {dest_id} ignorado: {e}")
                     if bot_client:
-                        await notify_bot(bot_client, user_id, error_msg)
+                        await notify_bot(bot_client, None, error_msg)
                     continue
                 
                 except Exception as e:
                     logger.error(f"Erro ao enviar mensagem para {dest_id}: {e}")
                     error_msg = f"⚠️ Ocorreu um erro ao enviar mensagem para o chat {dest_id}. Este chat parece estar inacessível: {str(e)}"
                     if bot_client:
-                        # Usar o phone_number atual da sessão para enviar a notificação
-                        await notify_bot(bot_client, phone, error_msg)
+                        await notify_bot(bot_client, None, error_msg)
                     continue
     
     @client.on(events.MessageDeleted)
@@ -353,7 +352,7 @@ async def setup_message_handlers(client, storage, bot_client=None):
                                             file=files,
                                             caption=caption,
                                             formatting_entities=entities,
-                                            parse_mode=None if premium_caption else 'md',
+                                            parse_mode=None,  # Importante: deve ser None para recursos premium
                                             album=True
                                         )
                                     else:
@@ -390,7 +389,7 @@ async def setup_message_handlers(client, storage, bot_client=None):
                                     int(dest_id),
                                     message.text,
                                     formatting_entities=entities,
-                                    parse_mode=None if is_premium else 'md',
+                                    parse_mode=None,  # Importante: deve ser None para recursos premium
                                     reply_to=None
                                 )
                                 redirected_messages[chat_id][message.id][dest_id] = new_sent_message.id
