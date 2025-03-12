@@ -1,7 +1,7 @@
 import logging
 from telethon import events
 from utils.filters import should_filter_message, filter_by_keyword
-from utils.transformations import apply_text_transformations, add_watermark_to_image
+from utils.transformations import apply_text_transformations, add_watermark_to_image, apply_text_transformations_with_entities
 from io import BytesIO
 from telethon.tl.custom import Message
 from collections import defaultdict
@@ -93,13 +93,25 @@ async def setup_message_handlers(client, storage):
                             # Preparar arquivos e legenda (usar a legenda da primeira mensagem)
                             files = []
                             caption = None
+                            caption_entities = None
                             
                             for idx, (album_msg, _) in enumerate(album_messages):
                                 if idx == 0 and album_msg.text:
                                     if config.get("transformations", {}).get("text"):
-                                        caption = await apply_text_transformations(album_msg.text, config["transformations"]["text"])
+                                        # Preservar entidades da legenda
+                                        if hasattr(album_msg, 'entities') and album_msg.entities:
+                                            caption, caption_entities = await apply_text_transformations_with_entities(
+                                                album_msg.text, 
+                                                album_msg.entities, 
+                                                config["transformations"]["text"]
+                                            )
+                                        else:
+                                            caption = await apply_text_transformations(album_msg.text, config["transformations"]["text"])
                                     else:
                                         caption = album_msg.text
+                                        # Preservar entidades originais se não houver transformação
+                                        if hasattr(album_msg, 'entities') and album_msg.entities:
+                                            caption_entities = album_msg.entities
                                 
                                 # Verificar se é uma imagem e se há watermark configurado
                                 if hasattr(album_msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
@@ -120,11 +132,12 @@ async def setup_message_handlers(client, storage):
                                 else:
                                     files.append(album_msg.media)
                             
-                            # Enviar o álbum
+                            # Enviar o álbum com entidades preservadas
                             sent_messages = await client.send_file(
                                 int(dest_id),
                                 file=files,
                                 caption=caption,
+                                formatting_entities=caption_entities,
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
                                 album=True  # Importante para enviar como álbum
                             )
@@ -152,18 +165,57 @@ async def setup_message_handlers(client, storage):
                     # Tratar texto puro (sem mídia)
                     if message.text and not message.media:
                         if config.get("transformations", {}).get("text"):
-                            transformed_text = await apply_text_transformations(message.text, config["transformations"]["text"])
+                            # Usar a nova função que preserva entidades
+                            if hasattr(message, 'entities') and message.entities:
+                                transformed_text, adjusted_entities = await apply_text_transformations_with_entities(
+                                    message.text, 
+                                    message.entities, 
+                                    config["transformations"]["text"]
+                                )
+                                sent_message = await client.send_message(
+                                    int(dest_id),
+                                    transformed_text,
+                                    formatting_entities=adjusted_entities,
+                                    reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                                )
+                            else:
+                                transformed_text = await apply_text_transformations(message.text, config["transformations"]["text"])
+                                sent_message = await client.send_message(
+                                    int(dest_id),
+                                    transformed_text,
+                                    reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                                )
                         else:
-                            transformed_text = message.text
-                        sent_message = await client.send_message(
-                            int(dest_id),
-                            transformed_text,
-                            reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
-                        )
+                            # Sem transformações, preservar entidades originais
+                            sent_message = await client.send_message(
+                                int(dest_id),
+                                message.text,
+                                formatting_entities=message.entities if hasattr(message, 'entities') else None,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                            )
                         logger.info(f"Texto enviado para {dest_id} via {redir_id}")
                     
                     # Tratar mídia
                     elif message.media:
+                        caption_entities = None
+                        transformed_caption = None
+                        
+                        # Processar legenda com entidades se existir
+                        if message.text:
+                            if config.get("transformations", {}).get("text"):
+                                if hasattr(message, 'entities') and message.entities:
+                                    transformed_caption, caption_entities = await apply_text_transformations_with_entities(
+                                        message.text,
+                                        message.entities,
+                                        config["transformations"]["text"]
+                                    )
+                                else:
+                                    transformed_caption = await apply_text_transformations(message.text, config["transformations"]["text"])
+                            else:
+                                transformed_caption = message.text
+                                if hasattr(message, 'entities') and message.entities:
+                                    caption_entities = message.entities
+                        
                         # Verificar se é uma imagem e se há watermark configurado
                         if hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
                             try:
@@ -174,11 +226,12 @@ async def setup_message_handlers(client, storage):
                                     image_bytes, 
                                     config["transformations"]["watermark"]
                                 )
-                                # Enviar com marca d'água
+                                # Enviar com marca d'água e preservando entidades
                                 sent_message = await client.send_file(
                                     int(dest_id),
                                     file=watermarked_image,
-                                    caption=message.text if message.text else None,
+                                    caption=transformed_caption,
+                                    formatting_entities=caption_entities,
                                     reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                                 )
                                 logger.info(f"Imagem com marca d'água enviada para {dest_id} via {redir_id}")
@@ -188,15 +241,17 @@ async def setup_message_handlers(client, storage):
                                 sent_message = await client.send_file(
                                     int(dest_id),
                                     file=message.media,
-                                    caption=message.text if message.text else None,
+                                    caption=transformed_caption,
+                                    formatting_entities=caption_entities,
                                     reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                                 )
                         else:
-                            # Envio normal sem marca d'água
+                            # Envio normal sem marca d'água, mas preservando entidades
                             sent_message = await client.send_file(
                                 int(dest_id),
                                 file=message.media,
-                                caption=message.text if message.text else None,
+                                caption=transformed_caption,
+                                formatting_entities=caption_entities,
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                             )
                         
@@ -295,13 +350,25 @@ async def setup_message_handlers(client, storage):
                                 # Se temos mais de uma mensagem, reenviar todo o álbum
                                 files = []
                                 caption = None
+                                caption_entities = None
                                 
                                 # Usar a legenda atualizada
                                 if message.text:
                                     if config.get("transformations", {}).get("text"):
-                                        caption = await apply_text_transformations(message.text, config["transformations"]["text"])
+                                        # Preservar entidades da legenda
+                                        if hasattr(message, 'entities') and message.entities:
+                                            caption, caption_entities = await apply_text_transformations_with_entities(
+                                                message.text, 
+                                                message.entities, 
+                                                config["transformations"]["text"]
+                                            )
+                                        else:
+                                            caption = await apply_text_transformations(message.text, config["transformations"]["text"])
                                     else:
                                         caption = message.text
+                                        # Preservar entidades originais se não houver transformação
+                                        if hasattr(message, 'entities') and message.entities:
+                                            caption_entities = message.entities
                                 
                                 # Obter a mídia de todas as mensagens do álbum
                                 for msg in album_messages:
@@ -324,11 +391,12 @@ async def setup_message_handlers(client, storage):
                                     else:
                                         files.append(msg.media)
                                 
-                                # Reenviar o álbum completo
+                                # Reenviar o álbum completo com entidades preservadas
                                 new_sent_messages = await client.send_file(
                                     int(dest_id),
                                     file=files,
                                     caption=caption,
+                                    formatting_entities=caption_entities,
                                     album=True
                                 )
                                 
@@ -349,16 +417,55 @@ async def setup_message_handlers(client, storage):
                         # Tratamento para mensagens individuais (sem grouped_id)
                         if message.text and not message.media:
                             if config.get("transformations", {}).get("text"):
-                                transformed_text = await apply_text_transformations(message.text, config["transformations"]["text"])
+                                # Usar a nova função que preserva entidades
+                                if hasattr(message, 'entities') and message.entities:
+                                    transformed_text, adjusted_entities = await apply_text_transformations_with_entities(
+                                        message.text, 
+                                        message.entities, 
+                                        config["transformations"]["text"]
+                                    )
+                                    await client.edit_message(
+                                        int(dest_id),
+                                        sent_msg_id,
+                                        transformed_text,
+                                        formatting_entities=adjusted_entities
+                                    )
+                                else:
+                                    transformed_text = await apply_text_transformations(message.text, config["transformations"]["text"])
+                                    await client.edit_message(
+                                        int(dest_id),
+                                        sent_msg_id,
+                                        transformed_text
+                                    )
                             else:
-                                transformed_text = message.text
-                            await client.edit_message(
-                                int(dest_id),
-                                sent_msg_id,
-                                transformed_text
-                            )
-                            logger.info(f"Mensagem {sent_msg_id} editada em {dest_id} com texto: {transformed_text}")
+                                # Sem transformações, preservar entidades originais
+                                await client.edit_message(
+                                    int(dest_id),
+                                    sent_msg_id,
+                                    message.text,
+                                    formatting_entities=message.entities if hasattr(message, 'entities') else None
+                                )
+                            logger.info(f"Mensagem {sent_msg_id} editada em {dest_id} com texto")
                         elif message.media:
+                            caption_entities = None
+                            transformed_caption = None
+                            
+                            # Processar legenda com entidades se existir
+                            if message.text:
+                                if config.get("transformations", {}).get("text"):
+                                    if hasattr(message, 'entities') and message.entities:
+                                        transformed_caption, caption_entities = await apply_text_transformations_with_entities(
+                                            message.text,
+                                            message.entities,
+                                            config["transformations"]["text"]
+                                        )
+                                    else:
+                                        transformed_caption = await apply_text_transformations(message.text, config["transformations"]["text"])
+                                else:
+                                    transformed_caption = message.text
+                                    if hasattr(message, 'entities') and message.entities:
+                                        caption_entities = message.entities
+                            
                             # Verificar se é uma imagem e se há watermark configurado
                             if hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
                                 try:
@@ -369,11 +476,12 @@ async def setup_message_handlers(client, storage):
                                         image_bytes, 
                                         config["transformations"]["watermark"]
                                     )
-                                    # Enviar com marca d'água
+                                    # Enviar com marca d'água e preservando entidades
                                     new_sent_message = await client.send_file(
                                         int(dest_id),
                                         file=watermarked_image,
-                                        caption=message.text if message.text else None
+                                        caption=transformed_caption,
+                                        formatting_entities=caption_entities
                                     )
                                     logger.info(f"Imagem editada com marca d'água reenviada para {dest_id}")
                                 except Exception as e:
@@ -382,14 +490,16 @@ async def setup_message_handlers(client, storage):
                                     new_sent_message = await client.send_file(
                                         int(dest_id),
                                         file=message.media,
-                                        caption=message.text if message.text else None
+                                        caption=transformed_caption,
+                                        formatting_entities=caption_entities
                                     )
                             else:
                                 # Para mídia editada sem marca d'água, reenvia e deleta a antiga
                                 new_sent_message = await client.send_file(
                                     int(dest_id),
                                     file=message.media,
-                                    caption=message.text if message.text else None
+                                    caption=transformed_caption,
+                                    formatting_entities=caption_entities
                                 )
                             
                             await client.delete_messages(int(dest_id), [sent_msg_id])
