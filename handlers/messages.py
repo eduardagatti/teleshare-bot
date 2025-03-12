@@ -1,10 +1,10 @@
 import logging
 from telethon import events
 from telethon.tl.types import (
+    MessageEntityCustomEmoji,
     MessageEntityBold,
     MessageEntityItalic,
     MessageEntityStrike,
-    MessageEntityCustomEmoji,
 )
 from utils.filters import should_filter_message, filter_by_keyword
 from io import BytesIO
@@ -108,52 +108,41 @@ async def add_watermark_to_image(image_data, watermark_text):
         return output
 
 
-# Função para ajustar entidades após transformações de texto
 async def adjust_entities(original_text, transformed_text, entities):
     """Ajusta as entidades (ex.: negrito, itálico, tachado, emojis premium) após transformações no texto."""
     if not entities or original_text == transformed_text:
         return entities
 
+    # Remove marcadores de formatação do texto original para comparação
     clean_text = original_text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
 
-    if clean_text == transformed_text:
-        adjusted = []
-        for entity in entities:
-            entity_text = original_text[entity.offset : entity.offset + entity.length]
-            clean_entity_text = entity_text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
-            new_offset = transformed_text.find(clean_entity_text)
-            if new_offset != -1:
-                new_length = len(clean_entity_text)
-                if isinstance(entity, MessageEntityCustomEmoji):
-                    adjusted.append(
-                        MessageEntityCustomEmoji(
-                            offset=new_offset, length=new_length, document_id=entity.document_id
-                        )
-                    )
-                elif isinstance(entity, MessageEntityBold):
-                    adjusted.append(MessageEntityBold(offset=new_offset, length=new_length))
-                elif isinstance(entity, MessageEntityItalic):
-                    adjusted.append(MessageEntityItalic(offset=new_offset, length=new_length))
-                elif isinstance(entity, MessageEntityStrike):
-                    adjusted.append(MessageEntityStrike(offset=new_offset, length=new_length))
-                else:
-                    adjusted.append(entity.__class__(offset=new_offset, length=new_length))
-        return adjusted if adjusted else None
-
     adjusted = []
+    offset_shift = 0  # Acompanha o deslocamento causado por emojis premium ou outras alterações
+
     for entity in entities:
         entity_text = original_text[entity.offset : entity.offset + entity.length]
         clean_entity_text = entity_text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
-        if clean_entity_text in transformed_text:
-            new_offset = transformed_text.find(clean_entity_text)
-            new_length = len(clean_entity_text)
-            if isinstance(entity, MessageEntityCustomEmoji):
-                adjusted.append(
-                    MessageEntityCustomEmoji(
-                        offset=new_offset, length=new_length, document_id=entity.document_id
-                    )
+
+        # Encontra a posição do texto limpo no texto transformado
+        new_offset = transformed_text.find(clean_entity_text, offset_shift)
+        if new_offset == -1:
+            # Se o texto da entidade não for encontrado, pule esta entidade
+            continue
+
+        if isinstance(entity, MessageEntityCustomEmoji):
+            # Emojis premium devem manter length=2 (tamanho fixo no Telegram)
+            adjusted.append(
+                MessageEntityCustomEmoji(
+                    offset=new_offset,
+                    length=2,  # Mantém o comprimento original do emoji premium
+                    document_id=entity.document_id
                 )
-            elif isinstance(entity, MessageEntityBold):
+            )
+            offset_shift = new_offset + 2  # Atualiza o deslocamento para o próximo caractere após o emoji
+        else:
+            # Para entidades de formatação (negrito, itálico, etc.), usa o comprimento do texto limpo
+            new_length = len(clean_entity_text)
+            if isinstance(entity, MessageEntityBold):
                 adjusted.append(MessageEntityBold(offset=new_offset, length=new_length))
             elif isinstance(entity, MessageEntityItalic):
                 adjusted.append(MessageEntityItalic(offset=new_offset, length=new_length))
@@ -161,8 +150,7 @@ async def adjust_entities(original_text, transformed_text, entities):
                 adjusted.append(MessageEntityStrike(offset=new_offset, length=new_length))
             else:
                 adjusted.append(entity.__class__(offset=new_offset, length=new_length))
-        else:
-            continue
+            offset_shift = new_offset + new_length  # Atualiza o deslocamento para o próximo trecho
 
     return adjusted if adjusted else None
 
