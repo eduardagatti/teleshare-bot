@@ -110,175 +110,126 @@ async def add_watermark_to_image(image_data, watermark_text):
 
 async def adjust_entities(original_text, transformed_text, entities):
     """
-    Ajusta as entidades após transformações no texto, preservando corretamente
-    formatações e emojis premium.
+    Ajusta as entidades (ex.: negrito, itálico, tachado, emojis premium) após transformações no texto.
+    Implementação melhorada para lidar com formatações e emojis premium corretamente.
     """
     if not entities or original_text == transformed_text:
         return entities
 
-    # Identificar delimitadores de formatação no texto original
+    # Primeiro, identificamos todos os delimitadores de formatação no texto original
+    # e construímos um mapa de transformação que nos ajudará a rastrear posições
     delimiters = ["**", "__", "~~", "*", "_"]
     
-    # Primeiro, vamos criar uma versão "limpa" do texto original sem os delimitadores
-    # para estabelecer um mapeamento correto entre original e transformado
-    clean_original = original_text
-    for delimiter in delimiters:
-        clean_original = clean_original.replace(delimiter, "")
+    # Lista para armazenar posições de todos os delimitadores
+    delimiter_positions = []
     
-    # Verificar se o texto transformado corresponde ao texto original sem delimitadores
-    if clean_original != transformed_text:
-        # Se não corresponder, pode haver outras transformações além da remoção de delimitadores
-        # Neste caso, precisamos criar um mapa de correspondência mais complexo
-        position_map = {}
-        clean_pos = 0
-        orig_pos = 0
+    # Encontrar todas as ocorrências de delimitadores
+    for delimiter in delimiters:
+        start_pos = 0
+        while True:
+            pos = original_text.find(delimiter, start_pos)
+            if pos == -1:
+                break
+            delimiter_positions.append((pos, len(delimiter)))
+            start_pos = pos + len(delimiter)
+    
+    # Ordenar por posição para processar na ordem correta
+    delimiter_positions.sort()
+    
+    # Construir mapa de correspondência entre posições originais e transformadas
+    # Para cada caractere no texto original, qual é a posição equivalente no texto transformado
+    position_map = {}
+    
+    orig_pos = 0
+    trans_pos = 0
+    
+    # Para cada caractere no texto original
+    while orig_pos < len(original_text):
+        # Verificar se estamos em um delimitador
+        is_delimiter = False
+        for pos, length in delimiter_positions:
+            if orig_pos == pos:
+                # Pular o delimitador no texto original
+                orig_pos += length
+                is_delimiter = True
+                break
         
-        while orig_pos < len(original_text) and clean_pos < len(clean_original):
-            # Verificar se estamos em um delimitador
-            is_delimiter = False
-            for delimiter in delimiters:
-                if original_text[orig_pos:].startswith(delimiter):
-                    orig_pos += len(delimiter)
-                    is_delimiter = True
-                    break
-            
-            if not is_delimiter:
-                position_map[orig_pos] = clean_pos
-                orig_pos += 1
-                clean_pos += 1
+        if is_delimiter:
+            continue
         
-        # Mapeamento entre o texto limpo e o texto transformado
-        # Se forem idênticos, é uma correspondência 1:1
-        clean_to_transformed = {}
-        for i in range(len(clean_original)):
-            if i < len(transformed_text):
-                clean_to_transformed[i] = i
-    else:
-        # Se corresponder, o mapeamento é direto
-        position_map = {}
-        orig_pos = 0
-        clean_pos = 0
+        # Se não for um delimitador, mapear a posição
+        position_map[orig_pos] = trans_pos
         
-        while orig_pos < len(original_text):
-            # Verificar se estamos em um delimitador
-            is_delimiter = False
-            for delimiter in delimiters:
-                if original_text[orig_pos:].startswith(delimiter):
-                    orig_pos += len(delimiter)
-                    is_delimiter = True
-                    break
-            
-            if not is_delimiter:
-                position_map[orig_pos] = clean_pos
-                orig_pos += 1
-                clean_pos += 1
+        # Avançar para o próximo caractere
+        orig_pos += 1
+        trans_pos += 1
+    
+    # Adicionar a posição final para facilitar o cálculo de comprimentos
+    position_map[len(original_text)] = len(transformed_text)
+    
+    logger.info(f"Mapa de posições: {position_map}")
     
     # Agora, ajustar cada entidade usando o mapa de posições
     adjusted = []
     
     for entity in entities:
         try:
-            # Para emojis personalizados, preservamos o document_id e ajustamos posição
+            # Encontrar a posição inicial e final no texto transformado
+            start_in_original = entity.offset
+            end_in_original = entity.offset + entity.length
+            
+            # Encontrar as posições mapeadas mais próximas
+            start_keys = sorted([k for k in position_map.keys() if k <= start_in_original])
+            end_keys = sorted([k for k in position_map.keys() if k <= end_in_original])
+            
+            if not start_keys or not end_keys:
+                logger.warning(f"Não foi possível mapear a entidade: {entity}")
+                continue
+            
+            start_key = start_keys[-1]
+            end_key = end_keys[-1]
+            
+            # Ajustar o offset e length no texto transformado
+            new_offset = position_map[start_key]
+            if start_key < start_in_original:
+                # Ajustar para a diferença entre a posição mapeada e a posição real
+                new_offset += (start_in_original - start_key)
+            
+            # Calcular o novo comprimento
+            new_length = entity.length
+            
+            # Para emojis customizados, o tamanho é fixo
             if isinstance(entity, MessageEntityCustomEmoji):
-                # Encontrar a posição mapeada mais próxima
-                offset_keys = sorted([k for k in position_map.keys() if k <= entity.offset])
-                if offset_keys:
-                    new_offset = position_map[offset_keys[-1]]
-                    # Ajustar para diferença entre posição mapeada e posição real
-                    if offset_keys[-1] < entity.offset:
-                        offset_diff = entity.offset - offset_keys[-1]
-                        # Não podemos simplesmente adicionar, pois pode haver delimitadores
-                        # Tentamos encontrar caracteres equivalentes
-                        char_count = 0
-                        temp_pos = offset_keys[-1]
-                        while temp_pos < entity.offset and char_count < offset_diff:
-                            is_delimiter_char = False
-                            for delimiter in delimiters:
-                                if original_text[temp_pos:].startswith(delimiter):
-                                    temp_pos += len(delimiter)
-                                    is_delimiter_char = True
-                                    break
-                            if not is_delimiter_char:
-                                temp_pos += 1
-                                char_count += 1
-                        # Agora temos o número de caracteres não-delimitadores
-                        new_offset += char_count
-                    
-                    adjusted.append(
-                        MessageEntityCustomEmoji(
-                            offset=new_offset,
-                            length=entity.length,  # Emojis geralmente têm comprimento fixo
-                            document_id=entity.document_id
-                        )
-                    )
-            # Para outras entidades de formatação
-            elif isinstance(entity, (MessageEntityBold, MessageEntityItalic, MessageEntityStrike)):
-                start_keys = sorted([k for k in position_map.keys() if k <= entity.offset])
-                end_keys = sorted([k for k in position_map.keys() if k <= entity.offset + entity.length])
-                
-                if start_keys and end_keys:
-                    start_key = start_keys[-1]
-                    end_key = end_keys[-1]
-                    
-                    # Encontrar o texto da entidade no original
-                    entity_text = original_text[entity.offset:entity.offset + entity.length]
-                    # Remover delimitadores
-                    clean_entity_text = entity_text
-                    for delimiter in delimiters:
-                        clean_entity_text = clean_entity_text.replace(delimiter, "")
-                    
-                    # Calcular novo offset
-                    new_offset = position_map[start_key]
-                    if start_key < entity.offset:
-                        char_count = 0
-                        temp_pos = start_key
-                        while temp_pos < entity.offset:
-                            is_delimiter_char = False
-                            for delimiter in delimiters:
-                                if original_text[temp_pos:].startswith(delimiter):
-                                    temp_pos += len(delimiter)
-                                    is_delimiter_char = True
-                                    break
-                            if not is_delimiter_char:
-                                temp_pos += 1
-                                char_count += 1
-                        new_offset += char_count
-                    
-                    # Usar o comprimento do texto limpo
-                    new_length = len(clean_entity_text)
-                    
-                    # Criar a entidade ajustada
-                    entity_class = entity.__class__
-                    adjusted.append(entity_class(offset=new_offset, length=new_length))
+                new_length = 2
             else:
-                # Para outras entidades, usar a abordagem padrão
-                start_keys = sorted([k for k in position_map.keys() if k <= entity.offset])
-                if start_keys:
-                    start_key = start_keys[-1]
-                    new_offset = position_map[start_key]
-                    if start_key < entity.offset:
-                        char_count = 0
-                        temp_pos = start_key
-                        while temp_pos < entity.offset:
-                            is_delimiter_char = False
-                            for delimiter in delimiters:
-                                if original_text[temp_pos:].startswith(delimiter):
-                                    temp_pos += len(delimiter)
-                                    is_delimiter_char = True
-                                    break
-                            if not is_delimiter_char:
-                                temp_pos += 1
-                                char_count += 1
-                        new_offset += char_count
-                    
-                    # Para outras entidades, usamos o comprimento original ajustado
-                    entity_text = original_text[entity.offset:entity.offset + entity.length]
-                    clean_entity_text = entity_text
-                    for delimiter in delimiters:
-                        clean_entity_text = clean_entity_text.replace(delimiter, "")
-                    new_length = len(clean_entity_text)
-                    
-                    adjusted.append(entity.__class__(offset=new_offset, length=new_length))
+                # Para outras entidades, o comprimento é baseado no texto limpo
+                entity_text = original_text[entity.offset:entity.offset + entity.length]
+                clean_entity_text = entity_text
+                for delimiter in delimiters:
+                    clean_entity_text = clean_entity_text.replace(delimiter, "")
+                new_length = len(clean_entity_text)
+            
+            # Criar a nova entidade ajustada
+            if isinstance(entity, MessageEntityCustomEmoji):
+                adjusted.append(
+                    MessageEntityCustomEmoji(
+                        offset=new_offset,
+                        length=new_length,
+                        document_id=entity.document_id
+                    )
+                )
+            elif isinstance(entity, MessageEntityBold):
+                adjusted.append(MessageEntityBold(offset=new_offset, length=new_length))
+            elif isinstance(entity, MessageEntityItalic):
+                adjusted.append(MessageEntityItalic(offset=new_offset, length=new_length))
+            elif isinstance(entity, MessageEntityStrike):
+                adjusted.append(MessageEntityStrike(offset=new_offset, length=new_length))
+            else:
+                adjusted.append(entity.__class__(offset=new_offset, length=new_length))
+            
+            logger.info(f"Entidade ajustada: {entity.__class__.__name__}, offset original={entity.offset}, "
+                        f"length original={entity.length}, novo offset={new_offset}, novo length={new_length}")
+        
         except Exception as e:
             logger.error(f"Erro ao ajustar entidade {entity.__class__.__name__}: {e}")
     
