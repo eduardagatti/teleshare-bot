@@ -108,102 +108,205 @@ async def add_watermark_to_image(image_data, watermark_text):
         return output
 
 
-async def adjust_entities(original_text, transformed_text, entities):
-    """Ajusta as entidades de formatação para o texto transformado, preservando os IDs dos emojis premium."""
-    if not entities or original_text == transformed_text:
-        return entities
+# Substitua completamente a função adjust_entities com esta nova implementação
 
-    delimiters = ["**", "__", "~~", "*", "_"]
-    delimiter_positions = []
+async def adjust_entities(original_text, transformed_text, entities):
+    """Nova implementação para preservar emojis premium e formatação de texto."""
+    if not entities:
+        return None
+        
+    # Primeira etapa: identificar o que temos
+    has_emoji = False
+    has_formatting = False
+    emoji_entities = []
+    formatting_entities = []
     
-    for delimiter in delimiters:
+    # Separar entidades de emoji premium das de formatação
+    for entity in entities:
+        if isinstance(entity, MessageEntityCustomEmoji):
+            has_emoji = True
+            emoji_entities.append(entity)
+        elif isinstance(entity, (MessageEntityBold, MessageEntityItalic, MessageEntityStrike)):
+            has_formatting = True
+            formatting_entities.append(entity)
+    
+    # Se não temos nem emoji premium nem formatação, retorna None
+    if not has_emoji and not has_formatting:
+        return None
+    
+    # Caso 1: Apenas emojis premium sem formatação - ajuste simples sem mudanças de posição
+    if has_emoji and not has_formatting:
+        logger.info(f"Caso 1: Apenas emojis premium sem formatação")
+        adjusted = []
+        for entity in emoji_entities:
+            adjusted.append(MessageEntityCustomEmoji(
+                offset=entity.offset,
+                length=entity.length,
+                document_id=entity.document_id
+            ))
+            logger.info(f"Emoji premium mantido na posição original: offset={entity.offset}, document_id={entity.document_id}")
+        return adjusted
+    
+    # Caso 2: Formatação sem emojis premium
+    if has_formatting and not has_emoji:
+        logger.info(f"Caso 2: Apenas formatação sem emojis premium")
+        # Nesse caso, o transformed_text já tem os ** removidos
+        # Vamos recriar as entidades de formatação do zero
+        
+        # Buscar todas as ocorrências de ** no texto original
+        bold_markers = []
         start_pos = 0
         while True:
-            pos = original_text.find(delimiter, start_pos)
+            pos = original_text.find("**", start_pos)
             if pos == -1:
                 break
-            delimiter_positions.append((pos, len(delimiter)))
-            start_pos = pos + len(delimiter)
+            bold_markers.append(pos)
+            start_pos = pos + 2
+        
+        if len(bold_markers) % 2 != 0:
+            logger.warning(f"Número ímpar de marcadores de negrito: {bold_markers}")
+            return None
+        
+        # Criar pares de início/fim para negrito
+        adjusted = []
+        for i in range(0, len(bold_markers), 2):
+            start = bold_markers[i]
+            end = bold_markers[i+1]
+            
+            # Calcular o texto dentro dos **
+            inner_text = original_text[start+2:end]
+            
+            # Calcular a posição no texto transformado (que não tem **)
+            clean_text_before = original_text[:start].replace("**", "")
+            offset_in_clean = len(clean_text_before)
+            
+            # Adicionar entidade de negrito
+            adjusted.append(MessageEntityBold(
+                offset=offset_in_clean,
+                length=len(inner_text)
+            ))
+            logger.info(f"Formatação recriada: negrito de {offset_in_clean} a {offset_in_clean+len(inner_text)}")
+        
+        return adjusted
     
-    delimiter_positions.sort()
+    # Caso 3: Combinação de emojis premium e formatação
+    # Esta é a parte mais complexa, vamos recriar ambos
+    logger.info(f"Caso 3: Combinação de emojis premium e formatação")
     
+    # Para este caso, vamos fazer uma abordagem mais direta:
+    # 1. Primeiro, vamos criar um mapa de posições do texto original para o texto limpo (sem **)
+    
+    # Criar um mapa de posições do texto original -> texto limpo
     position_map = {}
-    orig_pos = 0
-    trans_pos = 0
+    bold_markers = []
     
-    while orig_pos < len(original_text):
-        is_delimiter = False
-        for pos, length in delimiter_positions:
-            if orig_pos == pos:
-                orig_pos += length
-                is_delimiter = True
-                break
-        
-        if is_delimiter:
+    # Encontrar marcadores de formatação
+    start_pos = 0
+    while True:
+        pos = original_text.find("**", start_pos)
+        if pos == -1:
+            break
+        bold_markers.append(pos)
+        start_pos = pos + 2
+    
+    # Construir o mapa de posições (ignorando os marcadores de formatação)
+    original_pos = 0
+    clean_pos = 0
+    
+    for i in range(len(original_text)):
+        # Se estamos em um marcador de formatação, pule-o
+        if i in bold_markers or i-1 in bold_markers:
+            original_pos += 1
             continue
-        
-        position_map[orig_pos] = trans_pos
-        orig_pos += 1
-        trans_pos += 1
+            
+        # Caso contrário, mapeie a posição
+        position_map[original_pos] = clean_pos
+        original_pos += 1
+        clean_pos += 1
     
-    position_map[len(original_text)] = len(transformed_text)
-    
+    # Agora podemos ajustar os emojis premium
     adjusted = []
     
-    for entity in entities:
-        try:
-            start_in_original = entity.offset
-            end_in_original = entity.offset + entity.length
+    # Primeiro vamos processar os emojis premium
+    for emoji in emoji_entities:
+        # Encontrar a posição mapeada para o offset do emoji
+        if emoji.offset in position_map:
+            new_offset = position_map[emoji.offset]
+            adjusted.append(MessageEntityCustomEmoji(
+                offset=new_offset,
+                length=emoji.length,
+                document_id=emoji.document_id
+            ))
+            logger.info(f"Emoji premium ajustado: de offset={emoji.offset} para offset={new_offset}, document_id={emoji.document_id}")
+        else:
+            # Se não conseguirmos mapear, tente encontrar o mais próximo
+            closest_pos = min(position_map.keys(), key=lambda x: abs(x - emoji.offset))
+            new_offset = position_map[closest_pos]
+            adjusted.append(MessageEntityCustomEmoji(
+                offset=new_offset,
+                length=emoji.length,
+                document_id=emoji.document_id
+            ))
+            logger.info(f"Emoji premium aproximado: de offset={emoji.offset} para offset={new_offset}, document_id={emoji.document_id}")
+    
+    # Agora vamos processar entidades de formatação, se o texto original tiver marcadores balanceados
+    if len(bold_markers) % 2 == 0:
+        for i in range(0, len(bold_markers), 2):
+            start = bold_markers[i]
+            end = bold_markers[i+1]
             
-            start_keys = sorted([k for k in position_map.keys() if k <= start_in_original])
-            end_keys = sorted([k for k in position_map.keys() if k <= end_in_original])
+            # Calcular o texto dentro dos **
+            inner_text = original_text[start+2:end]
             
-            if not start_keys or not end_keys:
-                logger.warning(f"Não foi possível mapear a entidade: {entity}")
+            # Encontrar o início no texto limpo
+            clean_start = None
+            for j in range(start+2, end):
+                if j in position_map:
+                    clean_start = position_map[j]
+                    break
+            
+            # Se não encontramos o início, vamos para o próximo par
+            if clean_start is None:
                 continue
-            
-            start_key = start_keys[-1]
-            end_key = end_keys[-1]
-            
-            new_offset = position_map[start_key]
-            if start_key < start_in_original:
-                new_offset += (start_in_original - start_key)
-            
-            new_length = entity.length
-            
-            if isinstance(entity, MessageEntityCustomEmoji):
-                # Corrigido: preservar document_id para emojis premium
-                try:
-                    adjusted.append(MessageEntityCustomEmoji(
-                        offset=new_offset, 
-                        length=new_length, 
-                        document_id=entity.document_id
-                    ))
-                    logger.info(f"Emoji premium ajustado com document_id: {entity.document_id}")
-                except Exception as e:
-                    logger.error(f"Erro ao criar emoji premium: {e}")
-            else:
-                entity_text = original_text[entity.offset:entity.offset + entity.length]
-                clean_entity_text = entity_text
-                for delimiter in delimiters:
-                    clean_entity_text = clean_entity_text.replace(delimiter, "")
-                new_length = len(clean_entity_text)
                 
-                # Garante que a entidade tenha o comprimento adequado
-                if isinstance(entity, MessageEntityBold):
-                    adjusted.append(MessageEntityBold(offset=new_offset, length=new_length))
-                elif isinstance(entity, MessageEntityItalic):
-                    adjusted.append(MessageEntityItalic(offset=new_offset, length=new_length))
-                elif isinstance(entity, MessageEntityStrike):
-                    adjusted.append(MessageEntityStrike(offset=new_offset, length=new_length))
-                else:
-                    # Para outros tipos de entidades
-                    adjusted.append(entity.__class__(offset=new_offset, length=new_length))
-        
-        except Exception as e:
-            logger.error(f"Erro ao ajustar entidade {entity.__class__.__name__}: {e}")
+            # Adicionar entidade de negrito
+            adjusted.append(MessageEntityBold(
+                offset=clean_start,
+                length=len(inner_text)
+            ))
+            logger.info(f"Formatação recriada: negrito de {clean_start} a {clean_start+len(inner_text)}")
     
     return adjusted if adjusted else None
+
+def clean_formatting_markers(text):
+    """Remove marcadores de formatação do texto mantendo o conteúdo."""
+    if not text:
+        return text
+        
+    # Remove marcadores de formatação
+    clean_text = text
+    
+    # Para negrito
+    while "**" in clean_text:
+        clean_text = clean_text.replace("**", "", 2)  # Remove apenas 2 ocorrências por vez
+        
+    # Para itálico
+    while "__" in clean_text:
+        clean_text = clean_text.replace("__", "", 2)
+        
+    # Para tachado
+    while "~~" in clean_text:
+        clean_text = clean_text.replace("~~", "", 2)
+        
+    # Para itálico alternativo
+    while "*" in clean_text:
+        clean_text = clean_text.replace("*", "", 2)
+        
+    # Para itálico alternativo 2
+    while "_" in clean_text:
+        clean_text = clean_text.replace("_", "", 2)
+        
+    return clean_text
 
 
 # Configuração dos handlers de mensagens
@@ -297,7 +400,7 @@ async def setup_message_handlers(client, storage):
                                     if has_premium_features(caption_msg) or (
                                         entities and not config.get("transformations", {}).get("text")
                                     ):
-                                        clean_caption = caption.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                                        clean_caption = clean_formatting_markers(message.text)
                                         adjusted_entities = await adjust_entities(
                                             caption, clean_caption, entities
                                         )
@@ -312,7 +415,7 @@ async def setup_message_handlers(client, storage):
                                         transformed_caption = await apply_text_transformations(
                                             caption_msg.text, config["transformations"]["text"]
                                         )
-                                        clean_caption = transformed_caption.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                                        clean_caption = clean_formatting_markers(message.text)
                                         adjusted_entities = await adjust_entities(
                                             caption_msg.text, clean_caption, entities
                                         )
@@ -435,23 +538,23 @@ async def setup_message_handlers(client, storage):
 
                     if message.text and not message.media:
                         logger.info(f"Texto original: '{message.text}', Entidades: {entities}")
-                        clean_text = message.text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
-                        if is_premium or (
-                            entities and not config.get("transformations", {}).get("text")
-                        ):
+                        clean_text = clean_formatting_markers(message.text)
+                        if is_premium or (entities and not config.get("transformations", {}).get("text")):
                             if entities:
                                 for entity in entities:
-                                    logger.info(
-                                        f"Entidade: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                    )
-                            adjusted_entities = await adjust_entities(
-                                message.text, clean_text, entities
-                            )
+                                    logger.info(f"Entidade: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
+                                    if isinstance(entity, MessageEntityCustomEmoji):
+                                        logger.info(f"Emoji premium com document_id: {entity.document_id}")
+        
+                            # Ajustar entidades para o texto limpo
+                            adjusted_entities = await adjust_entities(message.text, clean_text, entities)
+        
+                            # Log detalhado das entidades ajustadas
                             if adjusted_entities:
                                 for entity in adjusted_entities:
-                                    logger.info(
-                                        f"Entidade ajustada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                    )
+                                    logger.info(f"Entidade ajustada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
+                                    if isinstance(entity, MessageEntityCustomEmoji):
+                                        logger.info(f"Emoji premium ajustado com document_id: {entity.document_id}")
                             
                             # Log antes do envio
                             logger.info(f"[ENVIO] Enviando mensagem de texto com formatação para {dest_id}")
@@ -506,7 +609,7 @@ async def setup_message_handlers(client, storage):
                                 if config.get("transformations", {}).get("text")
                                 else message.text
                             )
-                            clean_text = transformed_text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                            clean_text = clean_formatting_markers(message.text)
                             adjusted_entities = await adjust_entities(
                                 message.text, clean_text, entities
                             )
@@ -548,7 +651,7 @@ async def setup_message_handlers(client, storage):
                             logger.info(
                                 f"Legenda original da mídia: '{message.text}', Entidades: {entities}"
                             )
-                            clean_caption = message.text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                            clean_caption = clean_formatting_markers(message.text)
                             if is_premium or (
                                 entities and not config.get("transformations", {}).get("text")
                             ):
@@ -576,7 +679,7 @@ async def setup_message_handlers(client, storage):
                                     if config.get("transformations", {}).get("text")
                                     else message.text
                                 )
-                                clean_caption = transformed_caption.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                                clean_caption = clean_formatting_markers(message.text)
                                 adjusted_entities = await adjust_entities(
                                     message.text, clean_caption, entities
                                 )
@@ -844,7 +947,7 @@ async def setup_message_handlers(client, storage):
                                     logger.info(
                                         f"[EDITADO] Legenda original do álbum editado: '{message.text}', Entidades: {entities}"
                                     )
-                                    clean_caption = message.text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                                    clean_text = clean_formatting_markers(message.text)
                                     if is_premium or (
                                         entities
                                         and not config.get("transformations", {}).get("text")
@@ -855,9 +958,9 @@ async def setup_message_handlers(client, storage):
                                                     f"[EDITADO] Entidade da legenda do álbum editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
                                                 )
                                         adjusted_entities = await adjust_entities(
-                                            message.text, clean_caption, entities
+                                            message.text, clean_text, entities
                                         )
-                                        caption = clean_caption
+                                        caption = clean_text
                                         entities = adjusted_entities
                                         if adjusted_entities:
                                             for entity in adjusted_entities:
@@ -873,11 +976,11 @@ async def setup_message_handlers(client, storage):
                                             if config.get("transformations", {}).get("text")
                                             else message.text
                                         )
-                                        clean_caption = transformed_caption.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                                        clean_text = clean_formatting_markers(message.text)
                                         adjusted_entities = await adjust_entities(
-                                            message.text, clean_caption, entities
+                                            message.text, clean_text, entities
                                         )
-                                        caption = clean_caption
+                                        caption = clean_text
                                         entities = adjusted_entities
                                         logger.info(
                                             f"[EDITADO] Legenda transformada do álbum: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}"
@@ -984,7 +1087,7 @@ async def setup_message_handlers(client, storage):
                             logger.info(
                                 f"[EDITADO] Texto original editado: '{message.text}', Entidades: {entities}"
                             )
-                            clean_text = message.text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                            clean_text = clean_formatting_markers(message.text)
                             if is_premium or (
                                 entities and not config.get("transformations", {}).get("text")
                             ):
@@ -1065,7 +1168,7 @@ async def setup_message_handlers(client, storage):
                                     if config.get("transformations", {}).get("text")
                                     else message.text
                                 )
-                                clean_text = transformed_text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                                clean_text = clean_formatting_markers(message.text)
                                 adjusted_entities = await adjust_entities(
                                     message.text, clean_text, entities
                                 )
@@ -1102,7 +1205,7 @@ async def setup_message_handlers(client, storage):
                                 logger.info(
                                     f"[EDITADO] Legenda original da mídia editada: '{message.text}', Entidades: {entities}"
                                 )
-                                clean_caption = message.text.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                                clean_text = clean_formatting_markers(message.text)
                                 if is_premium or (
                                     entities and not config.get("transformations", {}).get("text")
                                 ):
@@ -1112,9 +1215,9 @@ async def setup_message_handlers(client, storage):
                                                 f"[EDITADO] Entidade da legenda da mídia editada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
                                             )
                                     adjusted_entities = await adjust_entities(
-                                        message.text, clean_caption, entities
+                                        message.text, clean_text, entities
                                     )
-                                    caption = clean_caption
+                                    caption = clean_text
                                     entities = adjusted_entities
                                     if adjusted_entities:
                                         for entity in adjusted_entities:
@@ -1130,11 +1233,11 @@ async def setup_message_handlers(client, storage):
                                         if config.get("transformations", {}).get("text")
                                         else message.text
                                     )
-                                    clean_caption = transformed_caption.replace("**", "").replace("__", "").replace("~~", "").replace("*", "").replace("_", "")
+                                    clean_text = clean_formatting_markers(message.text)
                                     adjusted_entities = await adjust_entities(
-                                        message.text, clean_caption, entities
+                                        message.text, clean_text, entities
                                     )
-                                    caption = clean_caption
+                                    caption = clean_text
                                     entities = adjusted_entities
                                     logger.info(
                                         f"[EDITADO] Legenda transformada da mídia: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}"
