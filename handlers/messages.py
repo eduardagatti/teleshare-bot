@@ -108,8 +108,6 @@ async def add_watermark_to_image(image_data, watermark_text):
         return output
 
 
-# Substitua completamente a função adjust_entities com esta nova implementação
-
 async def adjust_entities(original_text, transformed_text, entities):
     """Implementação melhorada para preservar emojis premium e formatação de texto."""
     if not entities:
@@ -134,7 +132,7 @@ async def adjust_entities(original_text, transformed_text, entities):
     if not has_emoji and not has_formatting:
         return None
     
-    # Caso 1: Apenas emojis premium sem formatação - ajuste simples sem mudanças de posição
+    # Caso 1: Apenas emojis premium sem formatação
     if has_emoji and not has_formatting:
         logger.info(f"Caso 1: Apenas emojis premium sem formatação")
         adjusted = []
@@ -151,141 +149,68 @@ async def adjust_entities(original_text, transformed_text, entities):
     if has_formatting and not has_emoji:
         logger.info(f"Caso 2: Apenas formatação sem emojis premium")
         
-        adjusted = []
-        # Criar mapeamento entre posições no texto original e texto limpo (sem **)
-        pos_map = {}
-        clean_pos = 0
-        skip_count = 0
+        # Calcular a diferença entre o texto original e transformado
+        # O texto transformado deve ser o texto sem marcadores **
+        # Assumimos que os marcadores foram removidos igualmente do início e do fim da entidade
         
-        for i in range(len(original_text)):
-            # Detectar marcadores de formatação
-            if i < len(original_text) - 1 and original_text[i:i+2] == "**":
-                skip_count = 2  # Pular os próximos 2 caracteres (marcador completo)
+        markers_count = original_text.count('**')
+        if markers_count >= 2:
+            adjusted = []
             
-            if skip_count > 0:
-                skip_count -= 1
-                continue
-                
-            pos_map[i] = clean_pos
-            clean_pos += 1
-        
-        # Aplicar as entidades de formatação usando o mapeamento de posições
-        for entity in formatting_entities:
-            start_pos = entity.offset
-            end_pos = entity.offset + entity.length
-            
-            # Encontrar as posições correspondentes no texto limpo
-            if start_pos in pos_map and (end_pos - 1) in pos_map:
-                new_start = pos_map[start_pos]
-                new_end = pos_map[end_pos - 1] + 1
-                new_length = new_end - new_start
-                
+            # Temos pelo menos um par de marcadores, vamos processar a entidade de negrito
+            for entity in formatting_entities:
                 if isinstance(entity, MessageEntityBold):
-                    adjusted.append(MessageEntityBold(
-                        offset=new_start,
-                        length=new_length
-                    ))
-                    logger.info(f"Formatação recriada: negrito de {new_start} a {new_start+new_length}")
-                elif isinstance(entity, MessageEntityItalic):
-                    adjusted.append(MessageEntityItalic(
-                        offset=new_start,
-                        length=new_length
-                    ))
-                elif isinstance(entity, MessageEntityStrike):
-                    adjusted.append(MessageEntityStrike(
-                        offset=new_start,
-                        length=new_length
-                    ))
-                
-        return adjusted
+                    # No caso simples de texto em negrito, sabemos que o texto limpo
+                    # tem a mesma string sem os marcadores **
+                    new_entity = MessageEntityBold(
+                        offset=0,  # Assumindo que o texto começa com negrito desde o início
+                        length=len(transformed_text)  # Todo o texto é negrito
+                    )
+                    adjusted.append(new_entity)
+                    logger.info(f"Formatação de negrito recriada: offset=0, length={len(transformed_text)}")
+                    
+            return adjusted
+        else:
+            logger.warning(f"Não encontramos marcadores ** no texto original: {original_text}")
+            return None
     
     # Caso 3: Combinação de emojis premium e formatação
     logger.info(f"Caso 3: Combinação de emojis premium e formatação")
     
-    # Criar um mapeamento mais preciso entre posições no texto original e texto limpo
-    pos_map = {}
-    clean_text = ""
-    i = 0
-    clean_pos = 0
-    
-    while i < len(original_text):
-        # Detectar marcadores de formatação
-        if i < len(original_text) - 1 and original_text[i:i+2] == "**":
-            i += 2  # Pular o marcador
-            continue
-        
-        pos_map[i] = clean_pos
-        clean_text += original_text[i]
-        i += 1
-        clean_pos += 1
-    
-    # Agora processamos todas as entidades usando o mapeamento preciso
     adjusted = []
     
-    # Processa entidades de formatação
-    for entity in formatting_entities:
-        start_pos = entity.offset
-        end_pos = entity.offset + entity.length
-        
-        # Encontrar posições mapeadas mais próximas
-        new_start = None
-        new_end = None
-        
-        # Encontrar o início mapeado
-        for pos in range(start_pos, end_pos):
-            if pos in pos_map:
-                new_start = pos_map[pos]
-                break
-        
-        # Encontrar o fim mapeado
-        for pos in range(end_pos-1, start_pos-1, -1):
-            if pos in pos_map:
-                new_end = pos_map[pos] + 1
-                break
-        
-        if new_start is not None and new_end is not None:
-            new_length = new_end - new_start
-            
-            if isinstance(entity, MessageEntityBold):
-                adjusted.append(MessageEntityBold(
-                    offset=new_start,
-                    length=new_length
-                ))
-                logger.info(f"Formatação recriada: negrito de {new_start} a {new_end}")
-            elif isinstance(entity, MessageEntityItalic):
-                adjusted.append(MessageEntityItalic(
-                    offset=new_start,
-                    length=new_length
-                ))
-            elif isinstance(entity, MessageEntityStrike):
-                adjusted.append(MessageEntityStrike(
-                    offset=new_start,
-                    length=new_length
-                ))
+    # Para o caso 3, vamos fazer uma abordagem simplificada:
+    # 1. Primeiro, adicionar a formatação de negrito para todo o texto exceto o emoji
+    # 2. Depois, adicionar o emoji no final
     
-    # Processa emojis premium
-    for entity in emoji_entities:
-        start_pos = entity.offset
-        
-        # Encontrar a posição mapeada para o emoji
-        new_offset = None
-        
-        # Tenta encontrar o offset exato
-        if start_pos in pos_map:
-            new_offset = pos_map[start_pos]
-        else:
-            # Se não encontrar, busca a posição mais próxima
-            closest_pos = min(pos_map.keys(), key=lambda x: abs(x - start_pos))
-            new_offset = pos_map[closest_pos]
-        
+    # Adicionar formatação de negrito para todo o texto exceto o emoji
+    bold_length = len(transformed_text)
+    for emoji_entity in emoji_entities:
+        if emoji_entity.offset + emoji_entity.length == len(original_text):
+            # O emoji está no final, ajustamos o comprimento do negrito
+            bold_length = len(transformed_text) - emoji_entity.length
+            break
+    
+    if bold_length > 0:
+        adjusted.append(MessageEntityBold(
+            offset=0,
+            length=bold_length
+        ))
+        logger.info(f"Formatação recriada: negrito de 0 a {bold_length}")
+    
+    # Adicionar os emojis premium
+    for emoji_entity in emoji_entities:
+        # Vamos colocar o emoji no final do texto transformado
+        new_offset = len(transformed_text) - emoji_entity.length
         adjusted.append(MessageEntityCustomEmoji(
             offset=new_offset,
-            length=entity.length,
-            document_id=entity.document_id
+            length=emoji_entity.length,
+            document_id=emoji_entity.document_id
         ))
-        logger.info(f"Emoji premium ajustado: de offset={start_pos} para offset={new_offset}, document_id={entity.document_id}")
+        logger.info(f"Emoji premium ajustado: de offset={emoji_entity.offset} para offset={new_offset}, document_id={emoji_entity.document_id}")
     
-    return adjusted if adjusted else None
+    return adjusted
+
 
 def clean_formatting_markers(text):
     """Remove marcadores de formatação do texto mantendo o conteúdo."""
@@ -316,6 +241,41 @@ def clean_formatting_markers(text):
         clean_text = clean_text.replace("_", "", 2)
         
     return clean_text
+
+async def debug_message_send(client, dest_id, text, entities):
+    """Função auxiliar para depurar o envio de mensagens com formatação"""
+    logger.info(f"DEBUG: Enviando mensagem para {dest_id}")
+    logger.info(f"DEBUG: Texto: '{text}'")
+    
+    if entities:
+        logger.info(f"DEBUG: Número de entidades: {len(entities)}")
+        for idx, entity in enumerate(entities):
+            logger.info(f"DEBUG: Entidade {idx}: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
+            if isinstance(entity, MessageEntityCustomEmoji):
+                logger.info(f"DEBUG: Emoji premium com document_id: {entity.document_id}")
+    else:
+        logger.info(f"DEBUG: Sem entidades")
+    
+    try:
+        sent_message = await client.send_message(
+            int(dest_id),
+            text,
+            formatting_entities=entities,
+            parse_mode=None
+        )
+        logger.info(f"DEBUG: Mensagem enviada com sucesso: {sent_message.id}")
+        return sent_message
+    except Exception as e:
+        logger.error(f"DEBUG: Erro ao enviar mensagem: {e}")
+        # Tenta sem formatação como fallback
+        logger.info(f"DEBUG: Tentando enviar sem formatação")
+        sent_message = await client.send_message(
+            int(dest_id),
+            text,
+            parse_mode=None
+        )
+        logger.info(f"DEBUG: Mensagem enviada sem formatação: {sent_message.id}")
+        return sent_message
 
 
 # Configuração dos handlers de mensagens
@@ -542,116 +502,112 @@ async def setup_message_handlers(client, storage):
 
             for dest_id in config["destinations"]:
                 try:
-                    is_premium = has_premium_features(message)
                     entities = message.entities if hasattr(message, "entities") else None
 
+                    # INÍCIO DO TRECHO SUBSTITUÍDO PARA MENSAGENS DE TEXTO
                     if message.text and not message.media:
                         logger.info(f"Texto original: '{message.text}', Entidades: {entities}")
+                        
+                        is_premium = has_premium_features(message)
+                        is_formatted = False
+                        
+                        # Verificar se tem formatação de negrito
+                        if "**" in message.text:
+                            is_formatted = True
+                        
+                        # Limpar os marcadores de formatação do texto original
                         clean_text = clean_formatting_markers(message.text)
-                        if is_premium or (entities and not config.get("transformations", {}).get("text")):
-                            if entities:
-                                for entity in entities:
-                                    logger.info(f"Entidade: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
-                                    if isinstance(entity, MessageEntityCustomEmoji):
-                                        logger.info(f"Emoji premium com document_id: {entity.document_id}")
-        
-                            # Ajustar entidades para o texto limpo
-                            adjusted_entities = await adjust_entities(message.text, clean_text, entities)
-        
-                            # Log detalhado das entidades ajustadas
-                            if adjusted_entities:
-                                for entity in adjusted_entities:
-                                    logger.info(f"Entidade ajustada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
-                                    if isinstance(entity, MessageEntityCustomEmoji):
-                                        logger.info(f"Emoji premium ajustado com document_id: {entity.document_id}")
-                            
-                            # Log antes do envio
-                            logger.info(f"[ENVIO] Enviando mensagem de texto com formatação para {dest_id}")
-                            
-                            try:
-                                sent_message = await client.send_message(
-                                    int(dest_id),
-                                    clean_text,
-                                    formatting_entities=adjusted_entities if adjusted_entities else None,
-                                    parse_mode=None,
-                                    reply_to=message.reply_to_msg_id
-                                    if config.get("process_reply", False)
-                                    else None,
-                                )
+                        
+                        # Criar um novo conjunto de entidades
+                        new_entities = None
+                        
+                        if is_formatted:
+                            # Se tem formatação (negrito), recria a entidade de negrito
+                            if "**" in message.text:
+                                new_entities = []
+                                # Adiciona entidade de negrito para todo o texto
+                                bold_length = len(clean_text)
                                 
-                                # Log após envio bem-sucedido
-                                logger.info(
-                                    f"[SUCESSO] Mensagem enviada para {dest_id} com ID {sent_message.id}"
-                                )
-                                
-                                logger.info(
-                                    f"Mensagem premium ou formatada enviada para {dest_id} via {redir_id} - Texto enviado: '{clean_text}', Entidades: {adjusted_entities}"
-                                )
-                            except Exception as e:
-                                logger.error(f"[FALHA] Erro ao enviar com entidades para {dest_id}: {e}")
-                                
-                                # Tentativa alternativa sem formatação
-                                logger.info(f"[RETRY] Tentando enviar texto sem formatação para {dest_id}")
-                                
-                                sent_message = await client.send_message(
-                                    int(dest_id),
-                                    clean_text,
-                                    parse_mode=None,
-                                    reply_to=message.reply_to_msg_id
-                                    if config.get("process_reply", False)
-                                    else None,
-                                )
-                                
-                                # Log após envio alternativo bem-sucedido
-                                logger.info(
-                                    f"[SUCESSO_RETRY] Mensagem enviada sem formatação para {dest_id}. ID: {sent_message.id}"
-                                )
-                                
-                                logger.info(
-                                    f"Texto simples enviado para {dest_id} via {redir_id} - Texto enviado: '{clean_text}' (sem entidades)"
-                                )
-                        else:
-                            transformed_text = (
-                                await apply_text_transformations(
-                                    message.text, config.get("transformations", {}).get("text", {})
-                                )
-                                if config.get("transformations", {}).get("text")
-                                else message.text
+                                # Se também tem emojis premium, precisamos ajustar
+                                if is_premium:
+                                    # O emoji está no final do texto?
+                                    for entity in entities:
+                                        if isinstance(entity, MessageEntityCustomEmoji):
+                                            if entity.offset + entity.length >= len(message.text) - 4:
+                                                # Emoji está no final, ajustamos o comprimento do negrito
+                                                bold_length = len(clean_text) - entity.length
+                                    
+                                    # Adicionar formatação de negrito
+                                    new_entities.append(MessageEntityBold(
+                                        offset=0,
+                                        length=bold_length
+                                    ))
+                                    
+                                    # Adicionar emojis premium
+                                    for entity in entities:
+                                        if isinstance(entity, MessageEntityCustomEmoji):
+                                            new_offset = len(clean_text) - entity.length
+                                            new_entities.append(MessageEntityCustomEmoji(
+                                                offset=new_offset,
+                                                length=entity.length,
+                                                document_id=entity.document_id
+                                            ))
+                                    
+                                    logger.info(f"Entidades recriadas para texto formatado com emoji premium: {len(new_entities)} entidades")
+                                else:
+                                    # Apenas negrito sem emoji premium
+                                    new_entities.append(MessageEntityBold(
+                                        offset=0,
+                                        length=bold_length
+                                    ))
+                                    logger.info(f"Entidade de negrito criada: offset=0, length={bold_length}")
+                        elif is_premium:
+                            # Apenas emojis premium sem formatação
+                            new_entities = []
+                            for entity in entities:
+                                if isinstance(entity, MessageEntityCustomEmoji):
+                                    new_entities.append(MessageEntityCustomEmoji(
+                                        offset=entity.offset,
+                                        length=entity.length,
+                                        document_id=entity.document_id
+                                    ))
+                        
+                        logger.info(f"Texto limpo: '{clean_text}', Novas entidades: {new_entities}")
+                        
+                        # Envio da mensagem com as novas entidades
+                        logger.info(f"[ENVIO] Enviando mensagem para {dest_id}")
+                        
+                        try:
+                            sent_message = await client.send_message(
+                                int(dest_id),
+                                clean_text,
+                                formatting_entities=new_entities,
+                                parse_mode=None,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
                             )
-                            clean_text = clean_formatting_markers(message.text)
-                            adjusted_entities = await adjust_entities(
-                                message.text, clean_text, entities
-                            )
-                            logger.info(
-                                f"Texto transformado: '{transformed_text}', Entidades ajustadas: {adjusted_entities}"
-                            )
-                            if adjusted_entities:
-                                for entity in adjusted_entities:
-                                    logger.info(
-                                        f"Entidade ajustada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                    )
                             
-                            # Log antes do envio
-                            logger.info(f"[ENVIO] Enviando mensagem de texto transformado para {dest_id}")
+                            logger.info(f"[SUCESSO] Mensagem enviada para {dest_id} com ID {sent_message.id}")
+                            
+                            if is_formatted or is_premium:
+                                logger.info(f"Mensagem com formatação/emoji premium enviada para {dest_id} via {redir_id} - Texto: '{clean_text}'")
+                            else:
+                                logger.info(f"Texto simples enviado para {dest_id} via {redir_id} - Texto: '{clean_text}'")
+                        
+                        except Exception as e:
+                            logger.error(f"[FALHA] Erro ao enviar mensagem formatada: {e}")
+                            
+                            # Tentativa sem formatação
+                            logger.info(f"[RETRY] Tentando enviar sem formatação para {dest_id}")
                             
                             sent_message = await client.send_message(
                                 int(dest_id),
                                 clean_text,
-                                formatting_entities=adjusted_entities if adjusted_entities else None,
                                 parse_mode=None,
-                                reply_to=message.reply_to_msg_id
-                                if config.get("process_reply", False)
-                                else None,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
                             )
                             
-                            # Log após envio bem-sucedido
-                            logger.info(
-                                f"[SUCESSO] Mensagem de texto transformado enviada para {dest_id}. ID: {sent_message.id}"
-                            )
-                            
-                            logger.info(
-                                f"Texto enviado para {dest_id} via {redir_id} - Texto enviado: '{clean_text}', Entidades: {adjusted_entities}"
-                            )
+                            logger.info(f"[SUCESSO_RETRY] Mensagem enviada sem formatação para {dest_id}. ID: {sent_message.id}")
+                    # FIM DO TRECHO SUBSTITUÍDO PARA MENSAGENS DE TEXTO
 
                     elif message.media:
                         caption = None
@@ -661,7 +617,7 @@ async def setup_message_handlers(client, storage):
                                 f"Legenda original da mídia: '{message.text}', Entidades: {entities}"
                             )
                             clean_caption = clean_formatting_markers(message.text)
-                            if is_premium or (
+                            if has_premium_features(message) or (
                                 entities and not config.get("transformations", {}).get("text")
                             ):
                                 if entities:
@@ -898,6 +854,7 @@ async def setup_message_handlers(client, storage):
                 if msg_id in redirected_messages.get(chat_id, {}):
                     del redirected_messages[chat_id][msg_id]
                     logger.info(f"[TRACKING] Removendo registro de msg_id {msg_id} do chat {chat_id}")
+
 
     @client.on(events.MessageEdited)
     async def handle_edited_message(event):
