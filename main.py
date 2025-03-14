@@ -45,6 +45,7 @@ async def main():
     
     # Inicializar a classe TeleShare para gerenciar clientes de usuários
     teleshare = TeleShare(API_ID, API_HASH)
+    teleshare.set_storage(storage)  # Vincular o storage ao teleshare
     
     # Vincular a instância de teleshare ao bot para acesso nos handlers
     bot.teleshare = teleshare
@@ -65,12 +66,7 @@ async def main():
     finally:
         # Parar o bot e todos os clientes de usuários
         await bot.stop()
-        for phone, client in teleshare.clients.items():
-            try:
-                await client.stop()
-                logger.info(f"Cliente {phone} desconectado")
-            except Exception as e:
-                logger.error(f"Erro ao desconectar cliente {phone}: {e}")
+        await teleshare.stop_all_clients()  # Usar o método existente do TeleShare
         logger.info("Bot finalizado")
 
 if __name__ == "__main__":

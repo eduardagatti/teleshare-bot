@@ -378,6 +378,8 @@ async def setup_command_handlers(client: Client, storage, teleshare):
     async def connect_command(client: Client, message: Message):
         """Comando para conectar conta do Telegram"""
         user_id = message.from_user.id
+        teleshare = client.teleshare  # Obter teleshare do client
+    
         if user_id in user_states:
             if "client" in user_states[user_id]:
                 try:
@@ -405,7 +407,6 @@ async def setup_command_handlers(client: Client, storage, teleshare):
             await message.reply("O número de telefone deve conter apenas dígitos.")
             return
     
-        teleshare = client.teleshare
         result = await teleshare.start_client(phone)
     
         if result is True:
