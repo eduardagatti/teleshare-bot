@@ -2,7 +2,7 @@
 import logging
 import os
 from pyrogram import Client, filters
-from pyrogram.types import MessageEntityCustomEmoji
+from pyrogram.types import Message
 from utils.filters import validate_phone_number
 from handlers.messages import setup_message_handlers
 
@@ -823,7 +823,6 @@ async def setup_command_handlers(client: Client, storage, teleshare):
     
     @client.on_message(filters.command("test_premium") & filters.private)
     async def test_premium_command(client, message):
-        """Comando para testar emojis premium"""
         phone = None
         for p in teleshare.clients.keys():
             me = await teleshare.clients[p].get_me()
@@ -837,6 +836,6 @@ async def setup_command_handlers(client: Client, storage, teleshare):
         await user_client.send_message(
             message.chat.id,
             "Teste com emoji premium 🔥",
-            entities=[MessageEntityCustomEmoji(offset=19, length=2, custom_emoji_id=5334725814040674667)]
+            entities=[{"type": "custom_emoji", "offset": 19, "length": 2, "custom_emoji_id": "5334725814040674667"}]  # Usando dict em vez de MessageEntityCustomEmoji
         )
         await message.reply("Mensagem de teste enviada!")

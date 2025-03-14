@@ -3,7 +3,7 @@ import logging
 import io
 import os
 from pyrogram import Client, filters
-from pyrogram.types import Message, MessageEntityCustomEmoji
+from pyrogram.types import Message
 from utils.filters import should_filter_message, filter_by_keyword
 from utils.transformations import apply_text_transformations, apply_image_transformations
 
@@ -74,15 +74,8 @@ async def setup_message_handlers(client: Client, storage):
                 # Preparar texto e entidades (suporte a emojis premium)
                 text = message.text or message.caption or ""
                 entities = message.entities or message.caption_entities or []
-                if entities:
-                    entities = [
-                        MessageEntityCustomEmoji(
-                            offset=entity.offset,
-                            length=entity.length,
-                            custom_emoji_id=entity.custom_emoji_id
-                        ) if entity.type == "custom_emoji" else entity
-                        for entity in entities
-                    ]
+                # Não precisamos converter para MessageEntityCustomEmoji; Pyrogram 2.0.106 já lida com emojis premium automaticamente
+                # Apenas usamos as entidades como estão
 
                 # Aplicar transformações de texto, se configuradas
                 transformations = config.get("transformations", {})
