@@ -20,8 +20,6 @@ class TeleShare:
     
     async def start_client(self, phone_number):
         """Inicia ou autentica um cliente para um número de telefone"""
-        session_file = os.path.join(self.session_dir, f"{phone_number}.session")
-        
         # Se o cliente já está ativo, retorna ele
         if phone_number in self.clients:
             logger.info(f"Cliente para {phone_number} já está ativo")
@@ -37,34 +35,28 @@ class TeleShare:
         )
         client.teleshare = self
         
+        # Iniciar autenticação manual diretamente
         try:
-            # Tentar iniciar com sessão existente
-            await client.start()
-            me = await client.get_me()
-            if me.phone_number == phone_number:
+            await client.connect()
+            # Verificar se há uma sessão válida antes de enviar o código
+            if await client.storage.is_bot():
+                logger.error(f"Sessão para {phone_number} é de um bot, não de um usuário")
+                await client.disconnect()
+                return None
+            elif await client.storage.phone_number() == phone_number:
+                await client.start()
                 logger.info(f"Sessão existente carregada para {phone_number}")
                 await setup_message_handlers(client, self.storage)
                 self.clients[phone_number] = client
-                return True  # Sessão existente carregada com sucesso
+                return True
             else:
-                await client.stop()
-                logger.warning(f"Sessão para {phone_number} pertence a outro número")
-                if os.path.exists(session_file):
-                    os.remove(session_file)
-        except Exception as e:
-            logger.error(f"Erro ao tentar carregar sessão para {phone_number}: {e}")
-            await client.stop()
-        
-        # Iniciar autenticação manual sem prompt interativo
-        try:
-            await client.connect()
-            sent_code = await client.send_code(phone_number)
-            logger.info(f"Código de autenticação enviado para {phone_number}")
-            self.clients[phone_number] = client
-            return client  # Retorna o cliente para autenticação manual
+                sent_code = await client.send_code(phone_number)
+                logger.info(f"Código de autenticação enviado para {phone_number}")
+                self.clients[phone_number] = client
+                return client  # Retorna o cliente para autenticação manual
         except Exception as e:
             logger.error(f"Erro ao iniciar cliente para {phone_number}: {e}")
-            await client.stop()
+            await client.disconnect()
             return None
     
     def set_storage(self, storage):

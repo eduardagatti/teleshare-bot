@@ -872,3 +872,36 @@ async def setup_command_handlers(client: Client, storage, teleshare):
             entities=[{"type": "custom_emoji", "offset": 19, "length": 2, "custom_emoji_id": "5334725814040674667"}]  # Usando dict em vez de MessageEntityCustomEmoji
         )
         await message.reply("Mensagem de teste enviada!")
+
+    @client.on_message(filters.command("code") & filters.private)
+    async def code_command(client: Client, message: Message):
+        """Comando para enviar o código de autenticação"""
+        user_id = message.from_user.id
+        if user_id not in user_states or user_states[user_id]["state"] != "waiting_code":
+            await message.reply("Nenhum processo de conexão pendente. Use /connect primeiro.")
+            return
+    
+        if len(message.command) < 3:
+            await message.reply("Uso: /code <telefone> aa<código>")
+            return
+    
+        phone = message.command[1]
+        code = message.command[2].replace("aa", "").strip()
+    
+        state = user_states[user_id]
+        if state["phone"] != phone:
+            await message.reply("Número de telefone inválido para este processo de conexão.")
+            return
+    
+        try:
+            await state["client"].sign_in(phone, code=code)
+            await setup_message_handlers(state["client"], state["teleshare"].storage)
+            state["client"].teleshare = state["teleshare"]
+            state["teleshare"].clients[phone] = state["client"]
+            await message.reply(f"Conta {phone} conectada com sucesso!")
+        except Exception as e:
+            await message.reply(f"Erro ao conectar {phone}: {e}")
+            await state["client"].disconnect()
+            state["teleshare"].clients.pop(phone, None)
+        finally:
+            del user_states[user_id]
