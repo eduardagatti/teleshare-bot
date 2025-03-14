@@ -109,6 +109,7 @@ async def add_watermark_to_image(image_data, watermark_text):
 
 
 async def adjust_entities(original_text, transformed_text, entities):
+    """Ajusta as entidades de formatação para o texto transformado, preservando os IDs dos emojis premium."""
     if not entities or original_text == transformed_text:
         return entities
 
@@ -171,15 +172,33 @@ async def adjust_entities(original_text, transformed_text, entities):
             new_length = entity.length
             
             if isinstance(entity, MessageEntityCustomEmoji):
-                new_length = 2  # Emojis premium têm comprimento fixo
+                # Corrigido: preservar document_id para emojis premium
+                try:
+                    adjusted.append(MessageEntityCustomEmoji(
+                        offset=new_offset, 
+                        length=new_length, 
+                        document_id=entity.document_id
+                    ))
+                    logger.info(f"Emoji premium ajustado com document_id: {entity.document_id}")
+                except Exception as e:
+                    logger.error(f"Erro ao criar emoji premium: {e}")
             else:
                 entity_text = original_text[entity.offset:entity.offset + entity.length]
                 clean_entity_text = entity_text
                 for delimiter in delimiters:
                     clean_entity_text = clean_entity_text.replace(delimiter, "")
                 new_length = len(clean_entity_text)
-            
-            adjusted.append(entity.__class__(offset=new_offset, length=new_length))
+                
+                # Garante que a entidade tenha o comprimento adequado
+                if isinstance(entity, MessageEntityBold):
+                    adjusted.append(MessageEntityBold(offset=new_offset, length=new_length))
+                elif isinstance(entity, MessageEntityItalic):
+                    adjusted.append(MessageEntityItalic(offset=new_offset, length=new_length))
+                elif isinstance(entity, MessageEntityStrike):
+                    adjusted.append(MessageEntityStrike(offset=new_offset, length=new_length))
+                else:
+                    # Para outros tipos de entidades
+                    adjusted.append(entity.__class__(offset=new_offset, length=new_length))
         
         except Exception as e:
             logger.error(f"Erro ao ajustar entidade {entity.__class__.__name__}: {e}")
