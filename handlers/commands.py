@@ -98,6 +98,9 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                         "O código expirou. "
                         "Use /connect novamente para receber um novo código."
                     )
+                    if state["client"].is_connected:
+                        await state["client"].stop()
+                    del user_states[user_id]
                 elif "phone code entered was invalid" in str(e).lower():
                     await message.reply(
                         "O código digitado é inválido. "
@@ -119,16 +122,16 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                         "teleshare": state["teleshare"],
                         "attempts": 0
                     }
-                    return
+                    return  # Não encerrar o cliente, apenas mudar o estado
                 else:
                     await message.reply(
                         f"Erro ao validar autenticação: {str(e)}. "
                         "Tente novamente com /connect para receber um novo código."
                     )
-                logger.error(f"Erro ao autenticar {state['phone']}: {e}")
-                if state["client"].is_connected:
-                    await state["client"].stop()
-                del user_states[user_id]
+                    if state["client"].is_connected:
+                        await state["client"].stop()
+                    logger.error(f"Erro ao autenticar {state['phone']}: {e}")
+                    del user_states[user_id]
             return
         
         if state["state"] == "waiting_2fa":
@@ -909,12 +912,28 @@ async def setup_command_handlers(client: Client, storage, teleshare):
             state["teleshare"].clients[phone] = state["client"]
             await message.reply(f"Conta {phone} conectada com sucesso!")
             logger.info(f"Cliente autenticado para {phone} via /code")
-        except Exception as e:
-            await message.reply(f"Erro ao conectar {phone}: {e}")
-            if state["client"].is_connected:
-                await state["client"].stop()
-            state["teleshare"].clients.pop(phone, None)
-        finally:
             del user_states[user_id]
+        except Exception as e:
+            if "Two-steps verification is enabled" in str(e).lower():
+                await message.reply(
+                    "Sua conta requer autenticação de dois fatores. "
+                    "Envie sua senha de 2FA (senha de confirmação) aqui. "
+                    "Adicione o prefixo 'aa' antes da senha, se necessário (ex.: aa1234).\n\n"
+                    "Exemplo: Se sua senha de 2FA for '1234', envie 'aa1234'.\n\n"
+                    "Se não souber a senha, verifique nas configurações de segurança do Telegram."
+                )
+                user_states[user_id] = {
+                    "state": "waiting_2fa",
+                    "client": state["client"],
+                    "phone": state["phone"],
+                    "teleshare": state["teleshare"],
+                    "attempts": 0
+                }
+            else:
+                await message.reply(f"Erro ao conectar {phone}: {e}")
+                if state["client"].is_connected:
+                    await state["client"].stop()
+                state["teleshare"].clients.pop(phone, None)
+                del user_states[user_id]
 
     logger.info("Handlers de comandos configurados com sucesso")
