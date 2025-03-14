@@ -15,7 +15,7 @@ async def setup_command_handlers(client: Client, storage, teleshare):
     """Configura manipuladores de comandos"""
     
     # Manipulador genérico para processar estados
-    @client.on_message(filters.private & ~filters.command(["start", "help", "connect", "redirection", "filters", "transform", "whitelist", "blacklist", "watermark", "config", "chats", "test_premium"]))
+    @client.on_message(filters.private & ~filters.command(["start", "help", "connect", "redirection", "filters", "transform", "whitelist", "blacklist", "watermark", "config", "chats", "test_premium", "code"]))
     async def process_state_messages(client, message):
         """Processa mensagens com base no estado do usuário"""
         user_id = message.from_user.id
@@ -35,11 +35,12 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                         await message.reply(f"Conexão bem-sucedida para {phone} usando sessão salva!")
                         del user_states[user_id]
                     elif result:  # Retornou um client pendente
+                        sent_code = await result.send_code(phone)  # Enviar código e capturar phone_code_hash
                         await message.reply(
                             f"Um código de login foi enviado para {phone}. "
                             "Envie o código aqui em até 2 minutos, ou ele expirará. "
                             "Adicione o prefixo 'aa' antes do código (ex.: aa12345) para evitar bloqueios do Telegram.\n\n"
-                            "Exemplo: Se o código for 12345, envie 'aa12345'.\n\n"
+                            "Exemplo: Se o código for 12345, envie 'aa12345' ou use /code {phone} aa12345.\n\n"
                             "Se não recebeu o código, use /connect novamente após 1 minuto."
                         )
                         user_states[user_id] = {
@@ -47,6 +48,7 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                             "teleshare": state["teleshare"],
                             "client": result,
                             "phone": phone,
+                            "phone_code_hash": sent_code.phone_code_hash,  # Armazenar phone_code_hash
                             "attempts": 0
                         }
                     else:
@@ -74,7 +76,8 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                         "Número máximo de tentativas atingido. "
                         "Use /connect novamente para reiniciar o processo e receber um novo código."
                     )
-                    await state["client"].stop()
+                    if state["client"].is_connected:
+                        await state["client"].stop()
                     del user_states[user_id]
                     return
                 
@@ -82,7 +85,7 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                 if code.lower().startswith("aa"):
                     code = code[2:]
                 
-                await state["client"].sign_in(state["phone"], code)
+                await state["client"].sign_in(state["phone"], state["phone_code_hash"], code)
                 await setup_message_handlers(state["client"], storage)
                 state["teleshare"].clients[state["phone"]] = state["client"]
                 await message.reply(f"Conexão bem-sucedida para {state['phone']}!")
@@ -123,7 +126,7 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                         "Tente novamente com /connect para receber um novo código."
                     )
                 logger.error(f"Erro ao autenticar {state['phone']}: {e}")
-                if "client" in state:
+                if state["client"].is_connected:
                     await state["client"].stop()
                 del user_states[user_id]
             return
@@ -135,7 +138,8 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                         "Número máximo de tentativas para a senha de 2FA atingido. "
                         "Use /connect novamente para reiniciar o processo."
                     )
-                    await state["client"].stop()
+                    if state["client"].is_connected:
+                        await state["client"].stop()
                     del user_states[user_id]
                     return
                 
@@ -156,7 +160,8 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                     "Verifique sua senha de 2FA, adicione o prefixo 'aa' (ex.: aa1234) se necessário, ou tente novamente com /connect."
                 )
                 logger.error(f"Erro ao autenticar 2FA para {state['phone']}: {e}")
-                await state["client"].stop()
+                if state["client"].is_connected:
+                    await state["client"].stop()
                 del user_states[user_id]
             return
         
@@ -370,7 +375,8 @@ async def setup_command_handlers(client: Client, storage, teleshare):
             "/watermark - Configurar marca d'água para imagens\n"
             "/config - Ver configurações atuais\n"
             "/chats - Listar chats disponíveis\n"
-            "/test_premium - Testar envio de emoji premium"
+            "/test_premium - Testar envio de emoji premium\n"
+            "/code - Enviar código de autenticação"
         )
         await message.reply(help_text)
     
@@ -383,7 +389,8 @@ async def setup_command_handlers(client: Client, storage, teleshare):
         if user_id in user_states:
             if "client" in user_states[user_id]:
                 try:
-                    await user_states[user_id]["client"].stop()
+                    if user_states[user_id]["client"].is_connected:
+                        await user_states[user_id]["client"].stop()
                 except Exception as e:
                     logger.error(f"Erro ao desconectar cliente pendente: {e}")
             del user_states[user_id]
@@ -419,6 +426,7 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                 del user_states[user_id]
         else:
             # Cliente retornado para autenticação manual
+            sent_code = await result.send_code(phone)  # Capturar phone_code_hash
             await message.reply(
                 f"Um código foi enviado para {phone}. Digite o código recebido usando:\n"
                 f"/code {phone} aa<código>\n\n"
@@ -426,10 +434,11 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                 "Dica: Use o prefixo 'aa' antes do código para evitar bloqueios."
             )
             user_states[user_id] = {
-                "state": "waiting_code",
+                "state": "waiting_auth",
                 "phone": phone,
                 "client": result,
-                "teleshare": teleshare
+                "teleshare": teleshare,
+                "phone_code_hash": sent_code.phone_code_hash  # Armazenar phone_code_hash
             }
     
     @client.on_message(filters.command("redirection") & filters.private)
@@ -877,7 +886,7 @@ async def setup_command_handlers(client: Client, storage, teleshare):
     async def code_command(client: Client, message: Message):
         """Comando para enviar o código de autenticação"""
         user_id = message.from_user.id
-        if user_id not in user_states or user_states[user_id]["state"] != "waiting_code":
+        if user_id not in user_states or user_states[user_id]["state"] != "waiting_auth":
             await message.reply("Nenhum processo de conexão pendente. Use /connect primeiro.")
             return
     
@@ -894,14 +903,18 @@ async def setup_command_handlers(client: Client, storage, teleshare):
             return
     
         try:
-            await state["client"].sign_in(phone, code=code)
-            await setup_message_handlers(state["client"], state["teleshare"].storage)
+            await state["client"].sign_in(phone, state["phone_code_hash"], code)
+            await setup_message_handlers(state["client"], storage)
             state["client"].teleshare = state["teleshare"]
             state["teleshare"].clients[phone] = state["client"]
             await message.reply(f"Conta {phone} conectada com sucesso!")
+            logger.info(f"Cliente autenticado para {phone} via /code")
         except Exception as e:
             await message.reply(f"Erro ao conectar {phone}: {e}")
-            await state["client"].disconnect()
+            if state["client"].is_connected:
+                await state["client"].stop()
             state["teleshare"].clients.pop(phone, None)
         finally:
             del user_states[user_id]
+
+    logger.info("Handlers de comandos configurados com sucesso")
