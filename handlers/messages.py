@@ -111,7 +111,7 @@ async def add_watermark_to_image(image_data, watermark_text):
 # Substitua completamente a função adjust_entities com esta nova implementação
 
 async def adjust_entities(original_text, transformed_text, entities):
-    """Nova implementação para preservar emojis premium e formatação de texto."""
+    """Implementação melhorada para preservar emojis premium e formatação de texto."""
     if not entities:
         return None
         
@@ -147,134 +147,143 @@ async def adjust_entities(original_text, transformed_text, entities):
             logger.info(f"Emoji premium mantido na posição original: offset={entity.offset}, document_id={entity.document_id}")
         return adjusted
     
-    # Caso 2: Formatação sem emojis premium
+    # Caso 2: Apenas formatação sem emojis premium
     if has_formatting and not has_emoji:
         logger.info(f"Caso 2: Apenas formatação sem emojis premium")
-        # Nesse caso, o transformed_text já tem os ** removidos
-        # Vamos recriar as entidades de formatação do zero
         
-        # Buscar todas as ocorrências de ** no texto original
-        bold_markers = []
-        start_pos = 0
-        while True:
-            pos = original_text.find("**", start_pos)
-            if pos == -1:
-                break
-            bold_markers.append(pos)
-            start_pos = pos + 2
-        
-        if len(bold_markers) % 2 != 0:
-            logger.warning(f"Número ímpar de marcadores de negrito: {bold_markers}")
-            return None
-        
-        # Criar pares de início/fim para negrito
         adjusted = []
-        for i in range(0, len(bold_markers), 2):
-            start = bold_markers[i]
-            end = bold_markers[i+1]
-            
-            # Calcular o texto dentro dos **
-            inner_text = original_text[start+2:end]
-            
-            # Calcular a posição no texto transformado (que não tem **)
-            clean_text_before = original_text[:start].replace("**", "")
-            offset_in_clean = len(clean_text_before)
-            
-            # Adicionar entidade de negrito
-            adjusted.append(MessageEntityBold(
-                offset=offset_in_clean,
-                length=len(inner_text)
-            ))
-            logger.info(f"Formatação recriada: negrito de {offset_in_clean} a {offset_in_clean+len(inner_text)}")
+        # Criar mapeamento entre posições no texto original e texto limpo (sem **)
+        pos_map = {}
+        clean_pos = 0
+        skip_count = 0
         
+        for i in range(len(original_text)):
+            # Detectar marcadores de formatação
+            if i < len(original_text) - 1 and original_text[i:i+2] == "**":
+                skip_count = 2  # Pular os próximos 2 caracteres (marcador completo)
+            
+            if skip_count > 0:
+                skip_count -= 1
+                continue
+                
+            pos_map[i] = clean_pos
+            clean_pos += 1
+        
+        # Aplicar as entidades de formatação usando o mapeamento de posições
+        for entity in formatting_entities:
+            start_pos = entity.offset
+            end_pos = entity.offset + entity.length
+            
+            # Encontrar as posições correspondentes no texto limpo
+            if start_pos in pos_map and (end_pos - 1) in pos_map:
+                new_start = pos_map[start_pos]
+                new_end = pos_map[end_pos - 1] + 1
+                new_length = new_end - new_start
+                
+                if isinstance(entity, MessageEntityBold):
+                    adjusted.append(MessageEntityBold(
+                        offset=new_start,
+                        length=new_length
+                    ))
+                    logger.info(f"Formatação recriada: negrito de {new_start} a {new_start+new_length}")
+                elif isinstance(entity, MessageEntityItalic):
+                    adjusted.append(MessageEntityItalic(
+                        offset=new_start,
+                        length=new_length
+                    ))
+                elif isinstance(entity, MessageEntityStrike):
+                    adjusted.append(MessageEntityStrike(
+                        offset=new_start,
+                        length=new_length
+                    ))
+                
         return adjusted
     
     # Caso 3: Combinação de emojis premium e formatação
-    # Esta é a parte mais complexa, vamos recriar ambos
     logger.info(f"Caso 3: Combinação de emojis premium e formatação")
     
-    # Para este caso, vamos fazer uma abordagem mais direta:
-    # 1. Primeiro, vamos criar um mapa de posições do texto original para o texto limpo (sem **)
-    
-    # Criar um mapa de posições do texto original -> texto limpo
-    position_map = {}
-    bold_markers = []
-    
-    # Encontrar marcadores de formatação
-    start_pos = 0
-    while True:
-        pos = original_text.find("**", start_pos)
-        if pos == -1:
-            break
-        bold_markers.append(pos)
-        start_pos = pos + 2
-    
-    # Construir o mapa de posições (ignorando os marcadores de formatação)
-    original_pos = 0
+    # Criar um mapeamento mais preciso entre posições no texto original e texto limpo
+    pos_map = {}
+    clean_text = ""
+    i = 0
     clean_pos = 0
     
-    for i in range(len(original_text)):
-        # Se estamos em um marcador de formatação, pule-o
-        if i in bold_markers or i-1 in bold_markers:
-            original_pos += 1
+    while i < len(original_text):
+        # Detectar marcadores de formatação
+        if i < len(original_text) - 1 and original_text[i:i+2] == "**":
+            i += 2  # Pular o marcador
             continue
-            
-        # Caso contrário, mapeie a posição
-        position_map[original_pos] = clean_pos
-        original_pos += 1
+        
+        pos_map[i] = clean_pos
+        clean_text += original_text[i]
+        i += 1
         clean_pos += 1
     
-    # Agora podemos ajustar os emojis premium
+    # Agora processamos todas as entidades usando o mapeamento preciso
     adjusted = []
     
-    # Primeiro vamos processar os emojis premium
-    for emoji in emoji_entities:
-        # Encontrar a posição mapeada para o offset do emoji
-        if emoji.offset in position_map:
-            new_offset = position_map[emoji.offset]
-            adjusted.append(MessageEntityCustomEmoji(
-                offset=new_offset,
-                length=emoji.length,
-                document_id=emoji.document_id
-            ))
-            logger.info(f"Emoji premium ajustado: de offset={emoji.offset} para offset={new_offset}, document_id={emoji.document_id}")
-        else:
-            # Se não conseguirmos mapear, tente encontrar o mais próximo
-            closest_pos = min(position_map.keys(), key=lambda x: abs(x - emoji.offset))
-            new_offset = position_map[closest_pos]
-            adjusted.append(MessageEntityCustomEmoji(
-                offset=new_offset,
-                length=emoji.length,
-                document_id=emoji.document_id
-            ))
-            logger.info(f"Emoji premium aproximado: de offset={emoji.offset} para offset={new_offset}, document_id={emoji.document_id}")
+    # Processa entidades de formatação
+    for entity in formatting_entities:
+        start_pos = entity.offset
+        end_pos = entity.offset + entity.length
+        
+        # Encontrar posições mapeadas mais próximas
+        new_start = None
+        new_end = None
+        
+        # Encontrar o início mapeado
+        for pos in range(start_pos, end_pos):
+            if pos in pos_map:
+                new_start = pos_map[pos]
+                break
+        
+        # Encontrar o fim mapeado
+        for pos in range(end_pos-1, start_pos-1, -1):
+            if pos in pos_map:
+                new_end = pos_map[pos] + 1
+                break
+        
+        if new_start is not None and new_end is not None:
+            new_length = new_end - new_start
+            
+            if isinstance(entity, MessageEntityBold):
+                adjusted.append(MessageEntityBold(
+                    offset=new_start,
+                    length=new_length
+                ))
+                logger.info(f"Formatação recriada: negrito de {new_start} a {new_end}")
+            elif isinstance(entity, MessageEntityItalic):
+                adjusted.append(MessageEntityItalic(
+                    offset=new_start,
+                    length=new_length
+                ))
+            elif isinstance(entity, MessageEntityStrike):
+                adjusted.append(MessageEntityStrike(
+                    offset=new_start,
+                    length=new_length
+                ))
     
-    # Agora vamos processar entidades de formatação, se o texto original tiver marcadores balanceados
-    if len(bold_markers) % 2 == 0:
-        for i in range(0, len(bold_markers), 2):
-            start = bold_markers[i]
-            end = bold_markers[i+1]
-            
-            # Calcular o texto dentro dos **
-            inner_text = original_text[start+2:end]
-            
-            # Encontrar o início no texto limpo
-            clean_start = None
-            for j in range(start+2, end):
-                if j in position_map:
-                    clean_start = position_map[j]
-                    break
-            
-            # Se não encontramos o início, vamos para o próximo par
-            if clean_start is None:
-                continue
-                
-            # Adicionar entidade de negrito
-            adjusted.append(MessageEntityBold(
-                offset=clean_start,
-                length=len(inner_text)
-            ))
-            logger.info(f"Formatação recriada: negrito de {clean_start} a {clean_start+len(inner_text)}")
+    # Processa emojis premium
+    for entity in emoji_entities:
+        start_pos = entity.offset
+        
+        # Encontrar a posição mapeada para o emoji
+        new_offset = None
+        
+        # Tenta encontrar o offset exato
+        if start_pos in pos_map:
+            new_offset = pos_map[start_pos]
+        else:
+            # Se não encontrar, busca a posição mais próxima
+            closest_pos = min(pos_map.keys(), key=lambda x: abs(x - start_pos))
+            new_offset = pos_map[closest_pos]
+        
+        adjusted.append(MessageEntityCustomEmoji(
+            offset=new_offset,
+            length=entity.length,
+            document_id=entity.document_id
+        ))
+        logger.info(f"Emoji premium ajustado: de offset={start_pos} para offset={new_offset}, document_id={entity.document_id}")
     
     return adjusted if adjusted else None
 
