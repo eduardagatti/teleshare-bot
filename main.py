@@ -1,53 +1,77 @@
+# main.py
 import asyncio
 import logging
-from config import API_ID, API_HASH, BOT_TOKEN, REDIRECTIONS_FILE, USERS_FILE, SESSIONS_DIR
-from teleshare import TeleShare
-from telethon import TelegramClient
+import os
+from dotenv import load_dotenv
+from pyrogram import Client, idle
+from utils.storage import Storage
 from handlers.commands import setup_command_handlers
-from handlers.messages import setup_message_handlers
+from teleshare import TeleShare
 
 # Configuração de logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    filename='teleshare.log',
-    filemode='a'
+    handlers=[
+        logging.FileHandler("teleshare.log"),
+        logging.StreamHandler()
+    ]
 )
-console = logging.StreamHandler()
-console.setLevel(logging.INFO)
-formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-console.setFormatter(formatter)
-logging.getLogger('').addHandler(console)
-
 logger = logging.getLogger(__name__)
 
 async def main():
-    # Verifica se as configurações necessárias estão presentes
-    if not API_ID or not API_HASH:
-        logger.error("API_ID e API_HASH são obrigatórios! Configure-os no arquivo .env")
+    """Função principal para iniciar o TeleShare"""
+    # Carregar variáveis de ambiente do arquivo .env
+    load_dotenv()
+    
+    API_ID = os.getenv("API_ID")
+    API_HASH = os.getenv("API_HASH")
+    BOT_TOKEN = os.getenv("BOT_TOKEN")
+    
+    if not all([API_ID, API_HASH, BOT_TOKEN]):
+        logger.error("Variáveis de ambiente API_ID, API_HASH ou BOT_TOKEN não definidas no arquivo .env")
         return
     
-    if not BOT_TOKEN:
-        logger.error("BOT_TOKEN é necessário para rodar o bot de controle!")
-        return
+    # Inicializar armazenamento
+    storage = Storage("redirections.json", "users.json")
     
-    # Cria o cliente do bot usando o BOT_TOKEN
-    bot_client = TelegramClient('bot_session', API_ID, API_HASH)
-    await bot_client.start(bot_token=BOT_TOKEN)
-    
-    # Inicializa o TeleShare para gerenciar contas de usuário
-    teleshare = TeleShare(API_ID, API_HASH, REDIRECTIONS_FILE, USERS_FILE, SESSIONS_DIR)
-    
-    # Configura os manipuladores de comando no bot_client, passando o teleshare
-    await setup_command_handlers(bot_client, teleshare.storage, teleshare)
-    
-    logger.info(f"Bot TeleShare iniciado com token: {BOT_TOKEN[:10]}...")
-    
-    # Executa o bot e o TeleShare simultaneamente
-    await asyncio.gather(
-        teleshare.run(),  # Gerencia clientes de usuário
-        bot_client.run_until_disconnected()  # Responde como bot
+    # Criar o cliente do bot
+    bot = Client(
+        "teleshare_bot",
+        api_id=API_ID,
+        api_hash=API_HASH,
+        bot_token=BOT_TOKEN
     )
+    
+    # Inicializar a classe TeleShare para gerenciar clientes de usuários
+    teleshare = TeleShare(API_ID, API_HASH)
+    
+    # Vincular a instância de teleshare ao bot para acesso nos handlers
+    bot.teleshare = teleshare
+    
+    try:
+        # Iniciar o bot
+        await bot.start()
+        logger.info("Bot iniciado com sucesso")
+        
+        # Configurar manipuladores de comandos
+        await setup_command_handlers(bot, storage, teleshare)
+        
+        # Manter o bot rodando
+        await idle()
+        
+    except Exception as e:
+        logger.error(f"Erro ao iniciar o bot: {e}")
+    finally:
+        # Parar o bot e todos os clientes de usuários
+        await bot.stop()
+        for phone, client in teleshare.clients.items():
+            try:
+                await client.stop()
+                logger.info(f"Cliente {phone} desconectado")
+            except Exception as e:
+                logger.error(f"Erro ao desconectar cliente {phone}: {e}")
+        logger.info("Bot finalizado")
 
 if __name__ == "__main__":
     asyncio.run(main())

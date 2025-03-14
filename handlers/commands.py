@@ -1,42 +1,41 @@
+# handlers/commands.py
 import logging
 import os
-from telethon import events, Button
-from telethon.tl import functions
+from pyrogram import Client, filters
+from pyrogram.types import MessageEntityCustomEmoji
 from utils.filters import validate_phone_number
 from handlers.messages import setup_message_handlers
-from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
-from telethon.tl.types import MessageEntityCustomEmoji
 
 logger = logging.getLogger(__name__)
 
 # Armazena temporariamente o estado dos usuários durante interações de configuração
 user_states = {}
 
-async def setup_command_handlers(client, storage, teleshare):
+async def setup_command_handlers(client: Client, storage, teleshare):
     """Configura manipuladores de comandos"""
     
-    # Manipulador genérico de mensagens deve vir primeiro
-    @client.on(events.NewMessage)
-    async def process_state_messages(event):
+    # Manipulador genérico para processar estados
+    @client.on_message(filters.private & ~filters.command(["start", "help", "connect", "redirection", "filters", "transform", "whitelist", "blacklist", "watermark", "config", "chats", "test_premium"]))
+    async def process_state_messages(client, message):
         """Processa mensagens com base no estado do usuário"""
-        user_id = event.sender_id
+        user_id = message.from_user.id
         
         if user_id not in user_states:
             return
         
         state = user_states[user_id]
-        message = event.message.text
+        text = message.text
         
         if state["state"] == "waiting_phone":
-            phone = validate_phone_number(message)
+            phone = validate_phone_number(text)
             if phone:
                 try:
                     result = await state["teleshare"].start_client(phone)
                     if result is True:
-                        await event.respond(f"Conexão bem-sucedida para {phone} usando sessão salva!")
+                        await message.reply(f"Conexão bem-sucedida para {phone} usando sessão salva!")
                         del user_states[user_id]
                     elif result:  # Retornou um client pendente
-                        await event.respond(
+                        await message.reply(
                             f"Um código de login foi enviado para {phone}. "
                             "Envie o código aqui em até 2 minutos, ou ele expirará. "
                             "Adicione o prefixo 'aa' antes do código (ex.: aa12345) para evitar bloqueios do Telegram.\n\n"
@@ -51,18 +50,18 @@ async def setup_command_handlers(client, storage, teleshare):
                             "attempts": 0
                         }
                     else:
-                        await event.respond(f"Erro ao conectar {phone}. Tente novamente com /connect.")
+                        await message.reply(f"Erro ao conectar {phone}. Tente novamente com /connect.")
                 except Exception as e:
                     if "AuthRestartError" in str(e):
-                        await event.respond(
+                        await message.reply(
                             "O Telegram está enfrentando problemas internos. "
                             "Tente novamente com /connect para reiniciar o processo."
                         )
                     else:
-                        await event.respond(f"Erro ao conectar {phone}: {str(e)}\nTente novamente com /connect.")
+                        await message.reply(f"Erro ao conectar {phone}: {str(e)}\nTente novamente com /connect.")
                     logger.error(f"Erro ao conectar {phone}: {e}")
             else:
-                await event.respond(
+                await message.reply(
                     "Número de telefone inválido. Tente novamente no formato internacional:\n"
                     "Exemplos: 5511987654321, 14155552671"
                 )
@@ -70,42 +69,40 @@ async def setup_command_handlers(client, storage, teleshare):
         
         if state["state"] == "waiting_auth":
             try:
-                if state.get("attempts", 0) >= 3:  # Limita tentativas para evitar bloqueios
-                    await event.respond(
+                if state.get("attempts", 0) >= 3:
+                    await message.reply(
                         "Número máximo de tentativas atingido. "
                         "Use /connect novamente para reiniciar o processo e receber um novo código."
                     )
-                    await state["client"].disconnect()
+                    await state["client"].stop()
                     del user_states[user_id]
                     return
                 
-                # Remove o prefixo "aa" do código, se presente
-                code = message.strip()
+                code = text.strip()
                 if code.lower().startswith("aa"):
-                    code = code[2:]  # Remove o prefixo "aa"
+                    code = code[2:]
                 
-                # Tenta autenticar com o código
                 await state["client"].sign_in(state["phone"], code)
                 await setup_message_handlers(state["client"], storage)
                 state["teleshare"].clients[state["phone"]] = state["client"]
-                await event.respond(f"Conexão bem-sucedida para {state['phone']}!")
+                await message.reply(f"Conexão bem-sucedida para {state['phone']}!")
                 logger.info(f"Cliente autenticado para {state['phone']}")
                 del user_states[user_id]
             except Exception as e:
                 state["attempts"] = state.get("attempts", 0) + 1
                 if "confirmation code has expired" in str(e).lower():
-                    await event.respond(
+                    await message.reply(
                         "O código expirou. "
                         "Use /connect novamente para receber um novo código."
                     )
                 elif "phone code entered was invalid" in str(e).lower():
-                    await event.respond(
+                    await message.reply(
                         "O código digitado é inválido. "
                         "Verifique se copiou o código correto, adicione o prefixo 'aa' (ex.: aa12345) e tente novamente. "
                         "Use /connect para receber um novo código, se necessário."
                     )
-                elif isinstance(e, SessionPasswordNeededError):  # Se precisar de 2FA
-                    await event.respond(
+                elif "Two-steps verification is enabled" in str(e).lower():
+                    await message.reply(
                         "Sua conta requer autenticação de dois fatores. "
                         "Envie sua senha de 2FA (senha de confirmação) aqui. "
                         "Adicione o prefixo 'aa' antes da senha, se necessário (ex.: aa1234).\n\n"
@@ -117,111 +114,104 @@ async def setup_command_handlers(client, storage, teleshare):
                         "client": state["client"],
                         "phone": state["phone"],
                         "teleshare": state["teleshare"],
-                        "attempts": 0  # Reinicia tentativas para a senha de 2FA
+                        "attempts": 0
                     }
                     return
                 else:
-                    await event.respond(
+                    await message.reply(
                         f"Erro ao validar autenticação: {str(e)}. "
                         "Tente novamente com /connect para receber um novo código."
                     )
                 logger.error(f"Erro ao autenticar {state['phone']}: {e}")
                 if "client" in state:
-                    await state["client"].disconnect()  # Desconecta a sessão pendente
+                    await state["client"].stop()
                 del user_states[user_id]
             return
         
         if state["state"] == "waiting_2fa":
             try:
-                if state.get("attempts", 0) >= 3:  # Limita tentativas para a senha de 2FA
-                    await event.respond(
+                if state.get("attempts", 0) >= 3:
+                    await message.reply(
                         "Número máximo de tentativas para a senha de 2FA atingido. "
                         "Use /connect novamente para reiniciar o processo."
                     )
-                    await state["client"].disconnect()
+                    await state["client"].stop()
                     del user_states[user_id]
                     return
                 
-                # Remove o prefixo "aa" da senha, se presente
-                password = message.strip()
+                password = text.strip()
                 if password.lower().startswith("aa"):
-                    password = password[2:]  # Remove o prefixo "aa"
+                    password = password[2:]
                 
                 await state["client"].sign_in(password=password)
                 await setup_message_handlers(state["client"], storage)
                 state["teleshare"].clients[state["phone"]] = state["client"]
-                await event.respond(f"Conexão bem-sucedida para {state['phone']} com 2FA!")
+                await message.reply(f"Conexão bem-sucedida para {state['phone']} com 2FA!")
                 logger.info(f"Cliente autenticado com 2FA para {state['phone']}")
                 del user_states[user_id]
             except Exception as e:
                 state["attempts"] = state.get("attempts", 0) + 1
-                await event.respond(
+                await message.reply(
                     f"Erro ao validar senha de 2FA: {str(e)}. "
                     "Verifique sua senha de 2FA, adicione o prefixo 'aa' (ex.: aa1234) se necessário, ou tente novamente com /connect."
                 )
                 logger.error(f"Erro ao autenticar 2FA para {state['phone']}: {e}")
-                await state["client"].disconnect()
+                await state["client"].stop()
                 del user_states[user_id]
             return
         
         if state["state"] == "waiting_sources_destinations":
-            logger.info(f"Processando mensagem para waiting_sources_destinations: '{message}'")
-            if message.startswith('/redirection') or message.startswith('/chats'):
-                return
-            if message.startswith('/'):
-                await event.respond("Operação cancelada.")
+            logger.info(f"Processando fontes e destinos: '{text}'")
+            if text.startswith('/'):
+                await message.reply("Operação cancelada.")
                 del user_states[user_id]
                 return
             try:
-                parts = message.split('-')
+                parts = text.split('-')
                 if len(parts) != 2:
                     raise ValueError("Formato inválido")
-        
-                # Dividir fontes e destinos
+                
                 sources = [s.strip() for s in parts[0].split(',')]
                 destinations = [d.strip() for d in parts[1].split(',')]
-        
-                # Adicionar sinal negativo se não estiver presente
+                
                 corrected_sources = [f"-{s}" if not s.startswith('-') and s.isdigit() else s for s in sources]
                 corrected_destinations = [f"-{d}" if not d.startswith('-') and d.isdigit() else d for d in destinations]
-        
-                # Validar que são números (com ou sem sinal)
+                
                 for s in corrected_sources:
                     if not s.lstrip('-').isdigit():
                         raise ValueError(f"ID de fonte inválido: {s}")
                 for d in corrected_destinations:
                     if not d.lstrip('-').isdigit():
                         raise ValueError(f"ID de destino inválido: {d}")
-        
-                # Salvar o redirecionamento com os IDs corrigidos
+                
                 if storage.add_redirection(state["phone"], state["redirection_id"], corrected_sources, corrected_destinations):
-                    await event.respond(
+                    await message.reply(
                         f"Redirecionamento '{state['redirection_id']}' adicionado com sucesso.\n\n"
                         f"Fontes: {', '.join(corrected_sources)}\n"
                         f"Destinos: {', '.join(corrected_destinations)}"
                     )
                 else:
-                    await event.respond(f"Erro ao adicionar redirecionamento '{state['redirection_id']}'")
-        
+                    await message.reply(f"Erro ao adicionar redirecionamento '{state['redirection_id']}'")
+                
                 del user_states[user_id]
             except Exception as e:
-                await event.respond(
+                await message.reply(
                     f"Erro ao processar entrada: {str(e)}\n\n"
                     "Formato esperado: FONTE1,FONTE2 - DESTINO1,DESTINO2\n"
-                    "Exemplo: 123456789 - 987654321 (o sinal '-' será adicionado automaticamente para grupos)"
+                    "Exemplo: 123456789 - 987654321"
                 )
             return
         
         if state["state"] == "configuring_filters":
-            if message.lower() == '/done':
+            if text.lower() == '/done':
                 if storage.update_redirection_filters(state["phone"], state["redirection_id"], state["filters"]):
-                    await event.respond(f"Filtros para '{state['redirection_id']}' atualizados com sucesso.")
+                    await message.reply(f"Filtros para '{state['redirection_id']}' atualizados com sucesso.")
                 else:
-                    await event.respond(f"Erro ao atualizar filtros para '{state['redirection_id']}'")
+                    await message.reply(f"Erro ao atualizar filtros para '{state['redirection_id']}'")
                 del user_states[user_id]
                 return
             try:
-                parts = message.lower().split()
+                parts = text.lower().split()
                 if len(parts) != 2:
                     raise ValueError("Formato inválido")
                 filter_type = parts[0]
@@ -230,9 +220,9 @@ async def setup_command_handlers(client, storage, teleshare):
                     raise ValueError(f"Tipo de filtro inválido: {filter_type}")
                 state["filters"][filter_type] = status
                 status_text = "ignoradas" if status else "permitidas"
-                await event.respond(f"Mensagens do tipo '{filter_type}' serão {status_text}.")
+                await message.reply(f"Mensagens do tipo '{filter_type}' serão {status_text}.")
             except Exception as e:
-                await event.respond(
+                await message.reply(
                     f"Erro ao processar entrada: {str(e)}\n\n"
                     "Formato esperado: tipo on/off\n"
                     "Exemplo: text on"
@@ -240,90 +230,90 @@ async def setup_command_handlers(client, storage, teleshare):
             return
         
         if state["state"] == "configuring_whitelist":
-            if message.lower() == '/done':
+            if text.lower() == '/done':
                 if storage.add_whitelist(state["phone"], state["redirection_id"], state["whitelist"]):
-                    await event.respond(f"Whitelist para '{state['redirection_id']}' atualizada com sucesso.")
+                    await message.reply(f"Whitelist para '{state['redirection_id']}' atualizada com sucesso.")
                 else:
-                    await event.respond(f"Erro ao atualizar whitelist para '{state['redirection_id']}'")
+                    await message.reply(f"Erro ao atualizar whitelist para '{state['redirection_id']}'")
                 del user_states[user_id]
                 return
-            if message.lower() == '/clear':
+            if text.lower() == '/clear':
                 state["whitelist"] = []
-                await event.respond("Whitelist limpa. Envie /done para salvar ou adicione novas palavras.")
+                await message.reply("Whitelist limpa. Envie /done para salvar ou adicione novas palavras.")
                 return
-            words = [line.strip() for line in message.split('\n') if line.strip()]
+            words = [line.strip() for line in text.split('\n') if line.strip()]
             state["whitelist"].extend(words)
-            await event.respond(f"{len(words)} palavra(s) adicionada(s) à whitelist. Total: {len(state['whitelist'])}.\nEnvie /done para salvar.")
+            await message.reply(f"{len(words)} palavra(s) adicionada(s) à whitelist. Total: {len(state['whitelist'])}.\nEnvie /done para salvar.")
             return
         
         if state["state"] == "configuring_blacklist":
-            if message.lower() == '/done':
+            if text.lower() == '/done':
                 if storage.add_blacklist(state["phone"], state["redirection_id"], state["blacklist"]):
-                    await event.respond(f"Blacklist para '{state['redirection_id']}' atualizada com sucesso.")
+                    await message.reply(f"Blacklist para '{state['redirection_id']}' atualizada com sucesso.")
                 else:
-                    await event.respond(f"Erro ao atualizar blacklist para '{state['redirection_id']}'")
+                    await message.reply(f"Erro ao atualizar blacklist para '{state['redirection_id']}'")
                 del user_states[user_id]
                 return
-            if message.lower() == '/clear':
+            if text.lower() == '/clear':
                 state["blacklist"] = []
-                await event.respond("Blacklist limpa. Envie /done para salvar ou adicione novas palavras.")
+                await message.reply("Blacklist limpa. Envie /done para salvar ou adicione novas palavras.")
                 return
-            words = [line.strip() for line in message.split('\n') if line.strip()]
+            words = [line.strip() for line in text.split('\n') if line.strip()]
             state["blacklist"].extend(words)
-            await event.respond(f"{len(words)} palavra(s) adicionada(s) à blacklist. Total: {len(state['blacklist'])}.\nEnvie /done para salvar.")
+            await message.reply(f"{len(words)} palavra(s) adicionada(s) à blacklist. Total: {len(state['blacklist'])}.\nEnvie /done para salvar.")
             return
         
         if state["state"] == "configuring_watermark":
-            if message.lower() == '/done':
+            if text.lower() == '/done':
                 del user_states[user_id]
                 return
-            if message.lower() == '/clear':
+            if text.lower() == '/clear':
                 redirection = storage.get_redirection(state["phone"], state["redirection_id"])
                 if redirection and "transformations" in redirection:
                     transformations = redirection["transformations"].copy()
                     if "watermark" in transformations:
                         del transformations["watermark"]
                     storage.update_redirection_transformations(state["phone"], state["redirection_id"], transformations)
-                await event.respond(f"Marca d'água removida de '{state['redirection_id']}'.")
+                await message.reply(f"Marca d'água removida de '{state['redirection_id']}'.")
                 del user_states[user_id]
                 return
             redirection = storage.get_redirection(state["phone"], state["redirection_id"])
             if redirection:
                 transformations = redirection.get("transformations", {}).copy()
-                transformations["watermark"] = message
+                transformations["watermark"] = text
                 if storage.update_redirection_transformations(state["phone"], state["redirection_id"], transformations):
-                    await event.respond(f"Marca d'água para '{state['redirection_id']}' definida como: {message}")
+                    await message.reply(f"Marca d'água para '{state['redirection_id']}' definida como: {text}")
                 else:
-                    await event.respond(f"Erro ao definir marca d'água para '{state['redirection_id']}'")
+                    await message.reply(f"Erro ao definir marca d'água para '{state['redirection_id']}'")
             del user_states[user_id]
             return
         
         if state["state"] == "configuring_transforms":
-            if message.lower() == '/done':
+            if text.lower() == '/done':
                 redirection = storage.get_redirection(state["phone"], state["redirection_id"])
                 if redirection:
                     transformations = redirection.get("transformations", {}).copy()
                     transformations["text"] = state["transformations"]
                     if storage.update_redirection_transformations(state["phone"], state["redirection_id"], transformations):
-                        await event.respond(f"Transformações para '{state['redirection_id']}' atualizadas com sucesso.")
+                        await message.reply(f"Transformações para '{state['redirection_id']}' atualizadas com sucesso.")
                     else:
-                        await event.respond(f"Erro ao atualizar transformações para '{state['redirection_id']}'")
+                        await message.reply(f"Erro ao atualizar transformações para '{state['redirection_id']}'")
                 del user_states[user_id]
                 return
-            if message.lower() == '/clear':
+            if text.lower() == '/clear':
                 redirection = storage.get_redirection(state["phone"], state["redirection_id"])
                 if redirection and "transformations" in redirection:
                     transformations = redirection["transformations"].copy()
                     if "text" in transformations:
                         del transformations["text"]
                     storage.update_redirection_transformations(state["phone"], state["redirection_id"], transformations)
-                await event.respond(f"Transformações de texto removidas de '{state['redirection_id']}'.")
+                await message.reply(f"Transformações de texto removidas de '{state['redirection_id']}'.")
                 del user_states[user_id]
                 return
             try:
-                if "→" in message or "->" in message:
-                    message = message.replace("->", "→")
-                    parts = message.split("→")
+                if "→" in text or "->" in text:
+                    text = text.replace("->", "→")
+                    parts = text.split("→")
                     if len(parts) != 2:
                         raise ValueError("Formato inválido para substituição")
                     old_text = parts[0].strip()
@@ -337,16 +327,16 @@ async def setup_command_handlers(client, storage, teleshare):
                     if "replacements" not in state["transformations"]:
                         state["transformations"]["replacements"] = []
                     state["transformations"]["replacements"].append((old_text, new_text))
-                    await event.respond(f"Substituição adicionada: '{old_text}' → '{new_text}'")
-                elif message.lower().startswith("formato"):
-                    format_text = message[7:].strip()
+                    await message.reply(f"Substituição adicionada: '{old_text}' → '{new_text}'")
+                elif text.lower().startswith("formato"):
+                    format_text = text[7:].strip()
                     if "[[Message.Text]]" not in format_text:
-                        await event.respond("O formato deve conter '[[Message.Text]]' como placeholder.")
+                        await message.reply("O formato deve conter '[[Message.Text]]' como placeholder.")
                         return
                     state["transformations"]["format"] = format_text
-                    await event.respond(f"Formato definido para: {format_text}")
+                    await message.reply(f"Formato definido para: {format_text}")
                 else:
-                    await event.respond(
+                    await message.reply(
                         "Formato não reconhecido. Use um dos seguintes formatos:\n\n"
                         "1. Para substituições: \"velho texto\" → \"novo texto\"\n"
                         "2. Para formato: formato [[Seu texto aqui]] [[Message.Text]] [[Mais texto]]\n"
@@ -354,20 +344,20 @@ async def setup_command_handlers(client, storage, teleshare):
                         "4. /done para salvar"
                     )
             except Exception as e:
-                await event.respond(f"Erro ao processar entrada: {str(e)}")
+                await message.reply(f"Erro ao processar entrada: {str(e)}")
             return
     
-    @client.on(events.NewMessage(pattern='/start'))
-    async def start_command(event):
+    @client.on_message(filters.command("start") & filters.private)
+    async def start_command(client, message):
         """Comando de início"""
-        await event.respond(
+        await message.reply(
             "Bem-vindo ao TeleShare! 📱\n\n"
             "Este bot permite configurar redirecionamentos automáticos de mensagens entre chats.\n\n"
             "Use /help para ver a lista de comandos disponíveis."
         )
     
-    @client.on(events.NewMessage(pattern='/help'))
-    async def help_command(event):
+    @client.on_message(filters.command("help") & filters.private)
+    async def help_command(client, message):
         """Comando de ajuda"""
         help_text = (
             "**Comandos disponíveis no TeleShare:**\n\n"
@@ -380,22 +370,23 @@ async def setup_command_handlers(client, storage, teleshare):
             "/watermark - Configurar marca d'água para imagens\n"
             "/config - Ver configurações atuais\n"
             "/chats - Listar chats disponíveis\n"
+            "/test_premium - Testar envio de emoji premium"
         )
-        await event.respond(help_text)
+        await message.reply(help_text)
     
-    @client.on(events.NewMessage(pattern='/connect'))
-    async def connect_command(event):
+    @client.on_message(filters.command("connect") & filters.private)
+    async def connect_command(client, message):
         """Comando para conectar conta do Telegram"""
-        user_id = event.sender_id
+        user_id = message.from_user.id
         if user_id in user_states:
             if "client" in user_states[user_id]:
                 try:
-                    await user_states[user_id]["client"].disconnect()
+                    await user_states[user_id]["client"].stop()
                 except Exception as e:
                     logger.error(f"Erro ao desconectar cliente pendente: {e}")
             del user_states[user_id]
         
-        await event.respond(
+        await message.reply(
             "Para conectar uma conta ao TeleShare, digite seu número de telefone no formato internacional:\n\n"
             "**Exemplos:**\n"
             "- 5511987654321 (Brasil)\n"
@@ -408,12 +399,12 @@ async def setup_command_handlers(client, storage, teleshare):
         
         user_states[user_id] = {"state": "waiting_phone", "teleshare": teleshare}
     
-    @client.on(events.NewMessage(pattern='/redirection'))
-    async def redirection_command(event):
+    @client.on_message(filters.command("redirection") & filters.private)
+    async def redirection_command(client, message):
         """Comando para gerenciar redirecionamentos"""
-        msg = event.message.text.split()
+        msg = message.text.split()
         if len(msg) == 1:
-            await event.respond(
+            await message.reply(
                 "**Uso do comando redirection:**\n\n"
                 "/redirection add <nome> - Adicionar novo redirecionamento\n"
                 "/redirection remove <nome> - Remover redirecionamento\n"
@@ -426,13 +417,13 @@ async def setup_command_handlers(client, storage, teleshare):
             phone = None
             for p in teleshare.clients.keys():
                 me = await teleshare.clients[p].get_me()
-                if me.id == event.sender_id:
+                if me.id == message.from_user.id:
                     phone = p
                     break
             if action == "list":
                 redirections = storage.get_redirections(phone)
-                if not redirections:
-                    await event.respond("Você não tem redirecionamentos configurados ou não está conectado.")
+                if not redirections or not phone:
+                    await message.reply("Você não tem redirecionamentos configurados ou não está conectado.")
                     return
                 response = "**Seus redirecionamentos:**\n\n"
                 for redir_id, config in redirections.items():
@@ -440,24 +431,24 @@ async def setup_command_handlers(client, storage, teleshare):
                     sources = ", ".join(config["sources"])
                     destinations = ", ".join(config["destinations"])
                     response += f"**{redir_id}** - {status}\nFontes: {sources}\nDestinos: {destinations}\n\n"
-                await event.respond(response)
+                await message.reply(response)
                 return
             if action == "add" and len(msg) >= 3:
                 if not phone:
-                    await event.respond("Conecte uma conta primeiro com /connect.")
+                    await message.reply("Conecte uma conta primeiro com /connect.")
                     return
                 redirection_id = msg[2]
                 redirections = storage.get_redirections(phone)
                 if redirections and redirection_id in redirections:
-                    await event.respond(f"Já existe um redirecionamento com o nome '{redirection_id}'.")
+                    await message.reply(f"Já existe um redirecionamento com o nome '{redirection_id}'.")
                     return
-                await event.respond(
+                await message.reply(
                     f"Redirecionamento '{redirection_id}':\n\n"
                     "Envie as IDs de fonte e destino no formato:\n"
                     "FONTE1,FONTE2 - DESTINO1,DESTINO2\n\n"
                     "Use /chats para listar as IDs disponíveis."
                 )
-                user_id = event.sender_id
+                user_id = message.from_user.id
                 user_states[user_id] = {
                     "state": "waiting_sources_destinations",
                     "redirection_id": redirection_id,
@@ -466,33 +457,34 @@ async def setup_command_handlers(client, storage, teleshare):
                 return
             if action == "remove" and len(msg) >= 3:
                 if not phone:
-                    await event.respond("Conecte uma conta primeiro com /connect.")
+                    await message.reply("Conecte uma conta primeiro com /connect.")
                     return
                 redirection_id = msg[2]
                 if storage.remove_redirection(phone, redirection_id):
-                    await event.respond(f"Redirecionamento '{redirection_id}' removido com sucesso.")
+                    await message.reply(f"Redirecionamento '{redirection_id}' removido com sucesso.")
                 else:
-                    await event.respond(f"Redirecionamento '{redirection_id}' não encontrado.")
+                    await message.reply(f"Redirecionamento '{redirection_id}' não encontrado.")
                 return
             if action == "status" and len(msg) >= 4:
                 if not phone:
-                    await event.respond("Conecte uma conta primeiro com /connect.")
+                    await message.reply("Conecte uma conta primeiro com /connect.")
                     return
                 redirection_id = msg[2]
                 status = msg[3].lower() == "on"
                 if storage.set_redirection_active(phone, redirection_id, status):
                     status_text = "ativado" if status else "desativado"
-                    await event.respond(f"Redirecionamento '{redirection_id}' {status_text} com sucesso.")
+                    await message.reply(f"Redirecionamento '{redirection_id}' {status_text} com sucesso.")
                 else:
-                    await event.respond(f"Redirecionamento '{redirection_id}' não encontrado.")
+                    await message.reply(f"Redirecionamento '{redirection_id}' não encontrado.")
                 return
-        await event.respond("Comando inválido. Use /redirection para ver as opções disponíveis.")
+        await message.reply("Comando inválido. Use /redirection para ver as opções disponíveis.")
     
-    @client.on(events.NewMessage(pattern='/filters'))
-    async def filters_command(event):
-        msg = event.message.text.split()
+    @client.on_message(filters.command("filters") & filters.private)
+    async def filters_command(client, message):
+        """Comando para configurar filtros"""
+        msg = message.text.split()
         if len(msg) < 2:
-            await event.respond(
+            await message.reply(
                 "**Uso do comando filters:**\n\n"
                 "/filters <nome_redirecionamento> - Configurar filtros para um redirecionamento"
             )
@@ -500,16 +492,16 @@ async def setup_command_handlers(client, storage, teleshare):
         phone = None
         for p in teleshare.clients.keys():
             me = await teleshare.clients[p].get_me()
-            if me.id == event.sender_id:
+            if me.id == message.from_user.id:
                 phone = p
                 break
         if not phone:
-            await event.respond("Conecte uma conta primeiro com /connect.")
+            await message.reply("Conecte uma conta primeiro com /connect.")
             return
         redirection_id = msg[1]
         redirection = storage.get_redirection(phone, redirection_id)
         if not redirection:
-            await event.respond(f"Redirecionamento '{redirection_id}' não encontrado.")
+            await message.reply(f"Redirecionamento '{redirection_id}' não encontrado.")
             return
         filters = redirection.get("filters", {})
         filter_status = lambda f: "✅ Ignorar" if filters.get(f, False) else "❌ Permitir"
@@ -527,8 +519,8 @@ async def setup_command_handlers(client, storage, teleshare):
         response += "Para alterar, envie o tipo e o novo status (on/off):\n"
         response += "Exemplo: `text on` para ignorar mensagens de texto\n\n"
         response += "Envie /done quando terminar."
-        await event.respond(response)
-        user_id = event.sender_id
+        await message.reply(response)
+        user_id = message.from_user.id
         user_states[user_id] = {
             "state": "configuring_filters",
             "redirection_id": redirection_id,
@@ -536,11 +528,12 @@ async def setup_command_handlers(client, storage, teleshare):
             "filters": filters.copy()
         }
     
-    @client.on(events.NewMessage(pattern='/whitelist'))
-    async def whitelist_command(event):
-        msg = event.message.text.split()
+    @client.on_message(filters.command("whitelist") & filters.private)
+    async def whitelist_command(client, message):
+        """Comando para configurar whitelist"""
+        msg = message.text.split()
         if len(msg) < 2:
-            await event.respond(
+            await message.reply(
                 "**Uso do comando whitelist:**\n\n"
                 "/whitelist <nome_redirecionamento> - Configurar lista de palavras permitidas"
             )
@@ -548,16 +541,16 @@ async def setup_command_handlers(client, storage, teleshare):
         phone = None
         for p in teleshare.clients.keys():
             me = await teleshare.clients[p].get_me()
-            if me.id == event.sender_id:
+            if me.id == message.from_user.id:
                 phone = p
                 break
         if not phone:
-            await event.respond("Conecte uma conta primeiro com /connect.")
+            await message.reply("Conecte uma conta primeiro com /connect.")
             return
         redirection_id = msg[1]
         redirection = storage.get_redirection(phone, redirection_id)
         if not redirection:
-            await event.respond(f"Redirecionamento '{redirection_id}' não encontrado.")
+            await message.reply(f"Redirecionamento '{redirection_id}' não encontrado.")
             return
         whitelist = redirection.get("whitelist", [])
         response = f"**Whitelist para '{redirection_id}':**\n\n"
@@ -570,8 +563,8 @@ async def setup_command_handlers(client, storage, teleshare):
         response += "Apenas mensagens com essas palavras serão processadas.\n"
         response += "Envie /clear para limpar a whitelist atual.\n"
         response += "Envie /done quando terminar."
-        await event.respond(response)
-        user_id = event.sender_id
+        await message.reply(response)
+        user_id = message.from_user.id
         user_states[user_id] = {
             "state": "configuring_whitelist",
             "redirection_id": redirection_id,
@@ -579,11 +572,12 @@ async def setup_command_handlers(client, storage, teleshare):
             "whitelist": whitelist.copy()
         }
     
-    @client.on(events.NewMessage(pattern='/blacklist'))
-    async def blacklist_command(event):
-        msg = event.message.text.split()
+    @client.on_message(filters.command("blacklist") & filters.private)
+    async def blacklist_command(client, message):
+        """Comando para configurar blacklist"""
+        msg = message.text.split()
         if len(msg) < 2:
-            await event.respond(
+            await message.reply(
                 "**Uso do comando blacklist:**\n\n"
                 "/blacklist <nome_redirecionamento> - Configurar lista de palavras bloqueadas"
             )
@@ -591,16 +585,16 @@ async def setup_command_handlers(client, storage, teleshare):
         phone = None
         for p in teleshare.clients.keys():
             me = await teleshare.clients[p].get_me()
-            if me.id == event.sender_id:
+            if me.id == message.from_user.id:
                 phone = p
                 break
         if not phone:
-            await event.respond("Conecte uma conta primeiro com /connect.")
+            await message.reply("Conecte uma conta primeiro com /connect.")
             return
         redirection_id = msg[1]
         redirection = storage.get_redirection(phone, redirection_id)
         if not redirection:
-            await event.respond(f"Redirecionamento '{redirection_id}' não encontrado.")
+            await message.reply(f"Redirecionamento '{redirection_id}' não encontrado.")
             return
         blacklist = redirection.get("blacklist", [])
         response = f"**Blacklist para '{redirection_id}':**\n\n"
@@ -613,8 +607,8 @@ async def setup_command_handlers(client, storage, teleshare):
         response += "Mensagens com essas palavras serão ignoradas.\n"
         response += "Envie /clear para limpar a blacklist atual.\n"
         response += "Envie /done quando terminar."
-        await event.respond(response)
-        user_id = event.sender_id
+        await message.reply(response)
+        user_id = message.from_user.id
         user_states[user_id] = {
             "state": "configuring_blacklist",
             "redirection_id": redirection_id,
@@ -622,11 +616,12 @@ async def setup_command_handlers(client, storage, teleshare):
             "blacklist": blacklist.copy()
         }
     
-    @client.on(events.NewMessage(pattern='/watermark'))
-    async def watermark_command(event):
-        msg = event.message.text.split()
+    @client.on_message(filters.command("watermark") & filters.private)
+    async def watermark_command(client, message):
+        """Comando para configurar marca d'água"""
+        msg = message.text.split()
         if len(msg) < 2:
-            await event.respond(
+            await message.reply(
                 "**Uso do comando watermark:**\n\n"
                 "/watermark <nome_redirecionamento> - Configurar marca d'água para imagens"
             )
@@ -634,16 +629,16 @@ async def setup_command_handlers(client, storage, teleshare):
         phone = None
         for p in teleshare.clients.keys():
             me = await teleshare.clients[p].get_me()
-            if me.id == event.sender_id:
+            if me.id == message.from_user.id:
                 phone = p
                 break
         if not phone:
-            await event.respond("Conecte uma conta primeiro com /connect.")
+            await message.reply("Conecte uma conta primeiro com /connect.")
             return
         redirection_id = msg[1]
         redirection = storage.get_redirection(phone, redirection_id)
         if not redirection:
-            await event.respond(f"Redirecionamento '{redirection_id}' não encontrado.")
+            await message.reply(f"Redirecionamento '{redirection_id}' não encontrado.")
             return
         transformations = redirection.get("transformations", {})
         watermark = transformations.get("watermark", "")
@@ -654,19 +649,21 @@ async def setup_command_handlers(client, storage, teleshare):
             response += "Nenhuma marca d'água configurada.\n\n"
         response += "Envie o texto que deseja usar como marca d'água nas imagens.\n"
         response += "Envie /clear para remover a marca d'água atual.\n"
-        await event.respond(response)
-        user_id = event.sender_id
+        response += "Envie /done para concluir."
+        await message.reply(response)
+        user_id = message.from_user.id
         user_states[user_id] = {
             "state": "configuring_watermark",
             "redirection_id": redirection_id,
             "phone": phone
         }
     
-    @client.on(events.NewMessage(pattern='/transform'))
-    async def transform_command(event):
-        msg = event.message.text.split()
+    @client.on_message(filters.command("transform") & filters.private)
+    async def transform_command(client, message):
+        """Comando para configurar transformações de texto"""
+        msg = message.text.split()
         if len(msg) < 2:
-            await event.respond(
+            await message.reply(
                 "**Uso do comando transform:**\n\n"
                 "/transform <nome_redirecionamento> - Configurar transformações de texto"
             )
@@ -674,16 +671,16 @@ async def setup_command_handlers(client, storage, teleshare):
         phone = None
         for p in teleshare.clients.keys():
             me = await teleshare.clients[p].get_me()
-            if me.id == event.sender_id:
+            if me.id == message.from_user.id:
                 phone = p
                 break
         if not phone:
-            await event.respond("Conecte uma conta primeiro com /connect.")
+            await message.reply("Conecte uma conta primeiro com /connect.")
             return
         redirection_id = msg[1]
         redirection = storage.get_redirection(phone, redirection_id)
         if not redirection:
-            await event.respond(f"Redirecionamento '{redirection_id}' não encontrado.")
+            await message.reply(f"Redirecionamento '{redirection_id}' não encontrado.")
             return
         transformations = redirection.get("transformations", {})
         text_transforms = transformations.get("text", {})
@@ -700,54 +697,52 @@ async def setup_command_handlers(client, storage, teleshare):
         response += "2. Configurar formato: envie \"formato\" seguido do modelo (use [[Message.Text]] como placeholder)\n"
         response += "3. Envie /clear para remover todas as transformações\n"
         response += "4. Envie /done quando terminar\n"
-        await event.respond(response)
-        user_id = event.sender_id
+        await message.reply(response)
+        user_id = message.from_user.id
         user_states[user_id] = {
             "state": "configuring_transforms",
             "redirection_id": redirection_id,
             "phone": phone,
             "transformations": text_transforms.copy() if "text" in transformations else {}
         }
-
-    @client.on(events.NewMessage(pattern='/chats'))
-    async def chats_command(event):
+    
+    @client.on_message(filters.command("chats") & filters.private)
+    async def chats_command(client, message):
+        """Comando para listar chats disponíveis"""
         phone = None
         for p in teleshare.clients.keys():
             me = await teleshare.clients[p].get_me()
-            if me.id == event.sender_id:
+            if me.id == message.from_user.id:
                 phone = p
                 break
         if not phone:
-            await event.respond("Conecte uma conta primeiro com /connect.")
+            await message.reply("Conecte uma conta primeiro com /connect.")
             return
     
-        client = teleshare.clients[phone]
-        # Forçar atualização da lista de diálogos
-        await client.get_dialogs(limit=None)
-        dialogs = await client.get_dialogs()
+        user_client = teleshare.clients[phone]
+        dialogs = await user_client.get_chats()
         users = []
         groups = []
         channels = []
         bots = []
     
         for dialog in dialogs:
-            entity = dialog.entity
-            chat_id = str(entity.id)
-            # Adicionar prefixo -100 para canais e megagrupos modernos se necessário
-            if (hasattr(entity, 'megagroup') and entity.megagroup) or (hasattr(entity, 'broadcast') and entity.broadcast):
+            chat = dialog.chat
+            chat_id = str(chat.id)
+            if (hasattr(chat, 'is_group') and chat.is_group) or (hasattr(chat, 'is_channel') and chat.is_channel):
                 if not chat_id.startswith('-100'):
                     chat_id = f"-100{chat_id}"
         
-            if hasattr(entity, 'bot') and entity.bot:
-                bots.append((chat_id, entity.username or entity.first_name))
-            elif hasattr(entity, 'megagroup') and entity.megagroup:
-                groups.append((chat_id, entity.title))
-            elif hasattr(entity, 'broadcast') and entity.broadcast:
-                channels.append((chat_id, entity.title))
-            elif hasattr(entity, 'username') or hasattr(entity, 'first_name'):
-                name = entity.first_name
-                if hasattr(entity, 'last_name') and entity.last_name:
-                    name += f" {entity.last_name}"
+            if hasattr(chat, 'is_bot') and chat.is_bot:
+                bots.append((chat_id, chat.username or chat.first_name))
+            elif hasattr(chat, 'is_group') and chat.is_group:
+                groups.append((chat_id, chat.title))
+            elif hasattr(chat, 'is_channel') and chat.is_channel:
+                channels.append((chat_id, chat.title))
+            elif hasattr(chat, 'username') or hasattr(chat, 'first_name'):
+                name = chat.first_name
+                if hasattr(chat, 'last_name') and chat.last_name:
+                    name += f" {chat.last_name}"
                 users.append((chat_id, name))
     
         response = f"**Chats disponíveis para {phone}:**\n\n"
@@ -774,26 +769,25 @@ async def setup_command_handlers(client, storage, teleshare):
         if len(response) > 4096:
             parts = [response[i:i+4096] for i in range(0, len(response), 4096)]
             for part in parts:
-               await event.respond(part)
+                await message.reply(part)
         else:
-            await event.respond(response)
+            await message.reply(response)
     
-
-    
-    @client.on(events.NewMessage(pattern='/config'))
-    async def config_command(event):
+    @client.on_message(filters.command("config") & filters.private)
+    async def config_command(client, message):
+        """Comando para ver configurações atuais"""
         phone = None
         for p in teleshare.clients.keys():
             me = await teleshare.clients[p].get_me()
-            if me.id == event.sender_id:
+            if me.id == message.from_user.id:
                 phone = p
                 break
         if not phone:
-            await event.respond("Conecte uma conta primeiro com /connect.")
+            await message.reply("Conecte uma conta primeiro com /connect.")
             return
         redirections = storage.get_redirections(phone)
         if not redirections:
-            await event.respond("Você não tem redirecionamentos configurados.")
+            await message.reply("Você não tem redirecionamentos configurados.")
             return
         response = f"**Configurações para {phone}:**\n\n"
         for redir_id, config in redirections.items():
@@ -823,28 +817,26 @@ async def setup_command_handlers(client, storage, teleshare):
         if len(response) > 4096:
             parts = [response[i:i+4096] for i in range(0, len(response), 4096)]
             for part in parts:
-                await event.respond(part)
+                await message.reply(part)
         else:
-            await event.respond(response)
-
-    @client.on(events.NewMessage(pattern='/test_premium'))
-    async def test_premium_command(event):
+            await message.reply(response)
+    
+    @client.on_message(filters.command("test_premium") & filters.private)
+    async def test_premium_command(client, message):
+        """Comando para testar emojis premium"""
         phone = None
         for p in teleshare.clients.keys():
             me = await teleshare.clients[p].get_me()
-            if me.id == event.sender_id:
+            if me.id == message.from_user.id:
                 phone = p
                 break
         if not phone:
-            await event.respond("Conecte uma conta primeiro com /connect.")
+            await message.reply("Conecte uma conta primeiro com /connect.")
             return
         user_client = teleshare.clients[phone]
         await user_client.send_message(
-            event.chat_id,
+            message.chat.id,
             "Teste com emoji premium 🔥",
-            formatting_entities=[
-                MessageEntityCustomEmoji(offset=19, length=2, document_id=5334725814040674667)
-            ],
-            parse_mode=None
+            entities=[MessageEntityCustomEmoji(offset=19, length=2, custom_emoji_id=5334725814040674667)]
         )
-        await event.respond("Mensagem de teste enviada!")
+        await message.reply("Mensagem de teste enviada!")

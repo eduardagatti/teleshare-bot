@@ -1,1133 +1,201 @@
+# handlers/messages.py
 import logging
-from telethon import events
-from telethon.tl.types import (
-    MessageEntityCustomEmoji,
-    MessageEntityBold,
-    MessageEntityItalic,
-    MessageEntityStrike,
-)
+import io
+import os
+from pyrogram import Client, filters
+from pyrogram.types import Message, MessageEntityCustomEmoji
 from utils.filters import should_filter_message, filter_by_keyword
-from io import BytesIO
-from collections import defaultdict
-import asyncio
-from PIL import Image, ImageDraw, ImageFont
+from utils.transformations import apply_text_transformations, apply_image_transformations
 
-# Configuração de logging
 logger = logging.getLogger(__name__)
 
-# Dicionário para rastrear mensagens redirecionadas: {chat_origem: {msg_id_origem: {chat_destino: msg_id_destino}}}
-redirected_messages = {}
+async def setup_message_handlers(client: Client, storage):
+    """Configura os manipuladores de mensagens para redirecionamento"""
+    # Obter todos os chats de origem de todos os redirecionamentos para este cliente
+    all_source_ids = set()
+    phone = None
+    for p, c in client.teleshare.clients.items():
+        if c == client:
+            phone = p
+            break
+    if phone:
+        for redir_id, config in storage.get_redirections(phone).items():
+            all_source_ids.update([int(chat_id) for chat_id in config.get("sources", [])])
 
-# Dicionário para rastrear mensagens de álbum pendentes
-albums_pending = defaultdict(list)
+    if not all_source_ids:
+        logger.warning(f"Nenhum chat de origem configurado para o cliente {phone}")
+        return
 
-# Função para verificar se mensagem contém recursos premium (foco em emojis customizados)
-def has_premium_features(message):
-    """Verifica se a mensagem contém recursos premium, como emojis customizados."""
-    if hasattr(message, "entities") and message.entities:
-        for entity in message.entities:
-            if isinstance(entity, MessageEntityCustomEmoji):
-                logger.info(f"Emoji premium detectado: {entity}")
-                return True
-    return False
-
-# Função para aplicar transformações ao texto
-async def apply_text_transformations(text, transformations):
-    """Aplica transformações ao texto da mensagem."""
-    if not text or not transformations:
-        return text
-
-    result = text
-
-    # Substituições simples
-    if "replacements" in transformations:
-        for old, new in transformations["replacements"]:
-            result = result.replace(old, new)
-
-    # Substituições com regex (se implementado no futuro)
-    if "regex_replacements" in transformations:
-        import re
-
-        for pattern, repl in transformations["regex_replacements"]:
-            try:
-                result = re.sub(pattern, repl, result)
-            except Exception as e:
-                logger.error(f"Erro em regex {pattern}: {e}")
-
-    # Formato personalizado (adicionar prefixo/sufixo)
-    if "format" in transformations:
-        format_template = transformations["format"]
-        result = format_template.replace("[[Message.Text]]", result)
-
-    return result
-
-# Função para adicionar marca d'água a uma imagem
-async def add_watermark_to_image(image_data, watermark_text):
-    """Adiciona marca d'água a uma imagem."""
-    try:
-        image = Image.open(BytesIO(image_data))
-        draw = ImageDraw.Draw(image)
-
+    @client.on_message(filters.chat(list(all_source_ids)))
+    async def handle_new_message(client: Client, message: Message):
+        """Processa novas mensagens e as redireciona conforme configurado"""
         try:
-            font = ImageFont.truetype("arial.ttf", 36)
-        except IOError:
-            try:
-                font = ImageFont.truetype(
-                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 36
-                )
-            except IOError:
-                font = ImageFont.load_default()
+            # Ajustar o chat_id para formato compatível (canais/megagrupos)
+            chat_id_str = str(message.chat.id)
+            if message.chat.type in ["channel", "supergroup"] and not chat_id_str.startswith("-100"):
+                chat_id_str = f"-100{chat_id_str}"
 
-        width, height = image.size
-        try:
-            text_bbox = draw.textbbox((0, 0), watermark_text, font=font)
-            text_width = text_bbox[2] - text_bbox[0]
-            text_height = text_bbox[3] - text_bbox[1]
-        except AttributeError:
-            text_width, text_height = draw.textsize(watermark_text, font=font)
-
-        x = (width - text_width) / 2
-        y = height - text_height - 10
-
-        draw.text((x + 2, y + 2), watermark_text, font=font, fill=(0, 0, 0, 128))
-        draw.text((x, y), watermark_text, font=font, fill=(255, 255, 255, 200))
-
-        output = BytesIO()
-        image.save(output, format="JPEG")
-        output.name = "photo.jpg"
-        output.seek(0)
-        return output
-    except Exception as e:
-        logger.error(f"Erro ao adicionar marca d'água: {e}")
-        output = BytesIO(image_data)
-        output.name = "photo.jpg"
-        output.seek(0)
-        return output
-
-async def adjust_entities(original_text, transformed_text, entities):
-    """Ajusta entidades para preservar formatação e emojis premium."""
-    logger.info(f"===== INÍCIO DE ADJUST_ENTITIES =====")
-    logger.info(f"Texto original: '{original_text}'")
-    logger.info(f"Texto transformado: '{transformed_text}'")
-    
-    if not entities:
-        logger.info("Sem entidades para ajustar. Retornando None.")
-        return None
-    
-    new_entities = []
-    
-    for entity in entities:
-        logger.info(f"Entidade: tipo={type(entity).__name__}, offset={entity.offset}, length={entity.length}")
-        
-        if isinstance(entity, MessageEntityBold):
-            new_length = len(transformed_text) if entity.length > len(transformed_text) else entity.length
-            new_entities.append(MessageEntityBold(offset=0, length=new_length))
-            logger.info(f"  Entidade de negrito ajustada: offset=0, length={new_length}")
-        
-        elif isinstance(entity, MessageEntityCustomEmoji):
-            emoji_text = original_text[entity.offset:entity.offset + entity.length]
-            new_offset = transformed_text.rfind(emoji_text)
-            if new_offset == -1:
-                new_offset = len(transformed_text) - entity.length
-            new_entities.append(MessageEntityCustomEmoji(
-                offset=new_offset,
-                length=entity.length,
-                document_id=entity.document_id
-            ))
-            logger.info(f"  Entidade emoji premium ajustada: offset={new_offset}, length={entity.length}, document_id={entity.document_id}")
-    
-    logger.info(f"Total de entidades ajustadas: {len(new_entities)}")
-    for i, entity in enumerate(new_entities):
-        logger.info(f"  Entidade {i}: tipo={type(entity).__name__}, offset={entity.offset}, length={entity.length}")
-    
-    logger.info("===== FIM DE ADJUST_ENTITIES =====")
-    return new_entities if new_entities else None
-
-def clean_formatting_markers(text):
-    """Remove marcadores de formatação do texto mantendo o conteúdo."""
-    if not text:
-        return text
-        
-    clean_text = text
-    while "**" in clean_text:
-        clean_text = clean_text.replace("**", "", 2)
-    while "__" in clean_text:
-        clean_text = clean_text.replace("__", "", 2)
-    while "~~" in clean_text:
-        clean_text = clean_text.replace("~~", "", 2)
-    while "*" in clean_text:
-        clean_text = clean_text.replace("*", "", 2)
-    while "_" in clean_text:
-        clean_text = clean_text.replace("_", "", 2)
-    return clean_text
-
-async def debug_message_send(client, dest_id, text, entities):
-    """Função auxiliar para depurar o envio de mensagens com formatação"""
-    logger.info(f"DEBUG: Enviando mensagem para {dest_id}")
-    logger.info(f"DEBUG: Texto: '{text}'")
-    
-    if entities:
-        logger.info(f"DEBUG: Número de entidades: {len(entities)}")
-        for idx, entity in enumerate(entities):
-            logger.info(f"DEBUG: Entidade {idx}: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}")
-            if isinstance(entity, MessageEntityCustomEmoji):
-                logger.info(f"DEBUG: Emoji premium com document_id: {entity.document_id}")
-    else:
-        logger.info(f"DEBUG: Sem entidades")
-    
-    try:
-        sent_message = await client.send_message(
-            int(dest_id),
-            text,
-            formatting_entities=entities,
-            parse_mode=None
-        )
-        logger.info(f"DEBUG: Mensagem enviada com sucesso: {sent_message.id}")
-        return sent_message
-    except Exception as e:
-        logger.error(f"DEBUG: Erro ao enviar mensagem: {e}")
-        logger.info(f"DEBUG: Tentando enviar sem formatação")
-        sent_message = await client.send_message(
-            int(dest_id),
-            text,
-            parse_mode=None
-        )
-        logger.info(f"DEBUG: Mensagem enviada sem formatação: {sent_message.id}")
-        return sent_message
-
-# Configuração dos handlers de mensagens
-async def setup_message_handlers(client, storage):
-    logger.info("Configurando manipuladores de mensagens para o cliente")
-    me = await client.get_me()
-    logger.info(f"Cliente autenticado como: {me.username or me.phone}, Premium: {me.premium}")
-
-    @client.on(events.NewMessage)
-    async def handle_new_message(event):
-        logger.info(f"Nova mensagem recebida de chat_id: {event.chat_id}")
-        chat_id = str(event.chat_id)
-
-        me = await client.get_me()
-        phone = me.phone
-        logger.info(f"Telefone do cliente: {phone}")
-
-        redirections = storage.get_redirections(phone)
-        if not redirections:
-            logger.info(f"Sem redirecionamentos configurados para {phone}")
-            return
-
-        for redir_id, config in redirections.items():
-            if chat_id in config["destinations"] and event.out:
-                logger.info(f"Mensagem ignorada: enviada pelo bot no destino {chat_id} via {redir_id}")
+            # Identificar o número de telefone associado ao cliente
+            phone = None
+            for p, c in client.teleshare.clients.items():
+                if c == client:
+                    phone = p
+                    break
+            if not phone:
+                logger.error("Cliente não associado a nenhum número de telefone")
                 return
 
-        message = event.message
-        logger.info(f"Processando mensagem de chat_id: {chat_id}, msg_id: {message.id}")
+            redirections = storage.get_redirections(phone)
+            if not redirections:
+                logger.debug(f"Nenhum redirecionamento configurado para {phone}")
+                return
 
-        grouped_id = getattr(message, "grouped_id", None)
-
-        for redir_id, config in redirections.items():
-            logger.info(f"Verificando redirecionamento: {redir_id}")
-            if not config.get("active", True):
-                logger.info(f"Redirecionamento {redir_id} inativo")
-                continue
-
-            if chat_id not in config["sources"]:
-                logger.info(f"chat_id {chat_id} não está nas fontes de {redir_id}: {config['sources']}")
-                continue
-
-            if await should_filter_message(message, config["filters"]):
-                logger.info(f"Mensagem filtrada por tipo: {redir_id}")
-                continue
-
-            whitelist = config.get("whitelist", [])
-            blacklist = config.get("blacklist", [])
-            if await filter_by_keyword(message, whitelist, blacklist):
-                logger.info(f"Mensagem filtrada por palavra-chave: {redir_id}")
-                continue
-
-            if chat_id not in redirected_messages:
-                redirected_messages[chat_id] = {}
-
-            if grouped_id:
-                album_key = f"{chat_id}_{grouped_id}_{redir_id}"
-                albums_pending[album_key].append((message, config))
-
-                await asyncio.sleep(0.5)
-
-                if f"{album_key}_processed" in albums_pending:
+            for redirection_id, config in redirections.items():
+                if not config.get("active", True):
+                    logger.debug(f"Redirecionamento '{redirection_id}' está inativo")
                     continue
 
-                albums_pending[f"{album_key}_processed"] = True
-
-                album_messages = albums_pending[album_key]
-
-                if len(album_messages) >= 1:
-                    for dest_id in config["destinations"]:
-                        try:
-                            files = []
-                            caption = None
-                            entities = None
-                            caption_msg = None
-                            for msg, _ in album_messages:
-                                if msg.text:
-                                    caption_msg = msg
-                                    caption = caption_msg.text
-                                    entities = (
-                                        caption_msg.entities
-                                        if hasattr(caption_msg, "entities")
-                                        else None
-                                    )
-                                    logger.info(
-                                        f"Enviando álbum para {dest_id} com legenda: '{caption}', Entidades: {entities}"
-                                    )
-                                    if entities:
-                                        for entity in entities:
-                                            logger.info(
-                                                f"Entidade da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                            )
-                                    if has_premium_features(caption_msg) or (
-                                        entities and not config.get("transformations", {}).get("text")
-                                    ):
-                                        clean_caption = clean_formatting_markers(caption)
-                                        adjusted_entities = await adjust_entities(
-                                            caption, clean_caption, entities
-                                        )
-                                        caption = clean_caption
-                                        entities = adjusted_entities
-                                        if adjusted_entities:
-                                            for entity in adjusted_entities:
-                                                logger.info(
-                                                    f"Entidade ajustada da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                                )
-                                    elif config.get("transformations", {}).get("text"):
-                                        transformed_caption = await apply_text_transformations(
-                                            caption_msg.text, config["transformations"]["text"]
-                                        )
-                                        clean_caption = clean_formatting_markers(caption)
-                                        adjusted_entities = await adjust_entities(
-                                            caption_msg.text, clean_caption, entities
-                                        )
-                                        caption = clean_caption
-                                        entities = adjusted_entities
-                                        logger.info(
-                                            f"Legenda transformada: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}"
-                                        )
-                                        if adjusted_entities:
-                                            for entity in adjusted_entities:
-                                                logger.info(
-                                                    f"Entidade ajustada da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                                )
-                                    break
-
-                            for album_msg, _ in album_messages:
-                                if hasattr(album_msg.media, "photo") and config.get(
-                                    "transformations", {}
-                                ).get("watermark"):
-                                    try:
-                                        image_bytes = await client.download_media(
-                                            album_msg.media, bytes
-                                        )
-                                        watermarked_image = await add_watermark_to_image(
-                                            image_bytes, config["transformations"]["watermark"]
-                                        )
-                                        files.append(watermarked_image)
-                                        logger.info(f"Marca d'água aplicada a imagem em álbum")
-                                    except Exception as e:
-                                        logger.error(f"Erro ao aplicar marca d'água: {e}")
-                                        files.append(album_msg.media)
-                                else:
-                                    files.append(album_msg.media)
-
-                            logger.info(f"[ENVIO] Iniciando envio de álbum com {len(files)} mídia(s) para chat_id: {dest_id}")
-                            try:
-                                sent_messages = await client.send_file(
-                                    int(dest_id),
-                                    file=files,
-                                    caption=caption,
-                                    formatting_entities=entities if entities else None,
-                                    parse_mode=None,
-                                    reply_to=message.reply_to_msg_id
-                                    if config.get("process_reply", False)
-                                    else None,
-                                    album=True,
-                                )
-                                if isinstance(sent_messages, list):
-                                    sent_ids = [msg.id for msg in sent_messages]
-                                    logger.info(
-                                        f"[SUCESSO] Álbum enviado para {dest_id} via {redir_id}. IDs das mensagens: {sent_ids}"
-                                    )
-                                else:
-                                    logger.info(
-                                        f"[SUCESSO] Álbum enviado para {dest_id} via {redir_id}. ID da mensagem: {sent_messages.id}"
-                                    )
-                                logger.info(
-                                    f"Álbum com {len(files)} mídia(s) e legenda enviado para {dest_id} via {redir_id} - Legenda enviada: '{caption}', Entidades: {entities}"
-                                )
-                            except Exception as e:
-                                logger.error(f"[FALHA] Erro ao enviar álbum com legenda para {dest_id}: {e}")
-                                logger.info(f"[RETRY] Tentando enviar álbum sem formatação para {dest_id}")
-                                sent_messages = await client.send_file(
-                                    int(dest_id),
-                                    file=files,
-                                    reply_to=message.reply_to_msg_id
-                                    if config.get("process_reply", False)
-                                    else None,
-                                    album=True,
-                                )
-                                if isinstance(sent_messages, list):
-                                    sent_ids = [msg.id for msg in sent_messages]
-                                    logger.info(
-                                        f"[SUCESSO_RETRY] Álbum enviado sem formatação para {dest_id}. IDs: {sent_ids}"
-                                    )
-                                else:
-                                    logger.info(
-                                        f"[SUCESSO_RETRY] Álbum enviado sem formatação para {dest_id}. ID: {sent_messages.id}"
-                                    )
-                                logger.info(
-                                    f"Álbum com {len(files)} mídia(s) enviado (sem legenda) para {dest_id} via {redir_id}"
-                                )
-
-                            for idx, (album_msg, _) in enumerate(album_messages):
-                                redirected_messages[chat_id][album_msg.id] = redirected_messages[
-                                    chat_id
-                                ].get(album_msg.id, {})
-                                if isinstance(sent_messages, list) and idx < len(sent_messages):
-                                    redirected_messages[chat_id][album_msg.id][dest_id] = (
-                                        sent_messages[idx].id
-                                    )
-                                    logger.info(f"[TRACKING] Mensagem original {album_msg.id} -> destino {dest_id}:{sent_messages[idx].id}")
-                                else:
-                                    redirected_messages[chat_id][album_msg.id][dest_id] = (
-                                        sent_messages.id
-                                    )
-                                    logger.info(f"[TRACKING] Mensagem original {album_msg.id} -> destino {dest_id}:{sent_messages.id}")
-
-                        except Exception as e:
-                            logger.error(f"[ERRO_CRÍTICO] Erro ao processar álbum para {dest_id}: {e}")
-
-                        if dest_id == config["destinations"][-1]:
-                            del albums_pending[album_key]
+                # Verificar se o chat de origem está nas fontes configuradas
+                if chat_id_str not in config["sources"]:
                     continue
 
-            for dest_id in config["destinations"]:
-                try:
-                    entities = message.entities if hasattr(message, "entities") else None
+                # Aplicar filtros de tipo de mensagem
+                if await should_filter_message(message, config.get("filters", {})):
+                    logger.debug(f"Mensagem de {chat_id_str} filtrada por tipo em '{redirection_id}'")
+                    continue
 
-                    # TRECHO AJUSTADO PARA MENSAGENS DE TEXTO
-                    if message.text and not message.media:
-                        logger.info(f"Texto original: '{message.text}', Entidades: {entities}")
-                        
-                        is_premium = has_premium_features(message)
-                        clean_text = clean_formatting_markers(message.text)
-                        new_entities = None
-                        
-                        if entities:
-                            new_entities = await adjust_entities(message.text, clean_text, entities)
-                            logger.info(f"Texto limpo: '{clean_text}', Novas entidades ajustadas: {new_entities}")
-                        else:
-                            logger.info(f"Texto limpo: '{clean_text}', Sem entidades para ajustar")
-                        
-                        logger.info(f"[ENVIO] Enviando mensagem para {dest_id}")
-                        try:
-                            sent_message = await client.send_message(
-                                int(dest_id),
-                                clean_text,
-                                formatting_entities=new_entities,
-                                parse_mode=None,
-                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
-                            )
-                            logger.info(f"[SUCESSO] Mensagem enviada para {dest_id} com ID {sent_message.id}")
-                            # Adicionar log da mensagem enviada
-                            sent_msg = await client.get_messages(int(dest_id), ids=sent_message.id)
-                            logger.info(f"[DEBUG] Metadata da mensagem enviada: texto='{sent_msg.text}', entidades={sent_msg.entities}")
-                            
-                            if is_premium or entities:
-                                logger.info(f"Mensagem com formatação/emoji premium enviada para {dest_id} via {redir_id} - Texto: '{clean_text}'")
-                            else:
-                                logger.info(f"Texto simples enviado para {dest_id} via {redir_id} - Texto: '{clean_text}'")
-                        except Exception as e:
-                            logger.error(f"[FALHA] Erro ao enviar mensagem formatada: {e}")
-                            logger.info(f"[RETRY] Tentando enviar sem formatação para {dest_id}")
-                            sent_message = await client.send_message(
-                                int(dest_id),
-                                clean_text,
-                                parse_mode=None,
-                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
-                            )
-                            logger.info(f"[SUCESSO_RETRY] Mensagem enviada sem formatação para {dest_id}. ID: {sent_message.id}")
-                            # Adicionar log da mensagem enviada no retry
-                            sent_msg = await client.get_messages(int(dest_id), ids=sent_message.id)
-                            logger.info(f"[DEBUG_RETRY] Metadata da mensagem enviada (sem formatação): texto='{sent_msg.text}', entidades={sent_msg.entities}")
-                    # FIM DO TRECHO AJUSTADO PARA MENSAGENS DE TEXTO
+                # Aplicar filtros de palavras-chave (whitelist/blacklist)
+                whitelist = config.get("whitelist", [])
+                blacklist = config.get("blacklist", [])
+                if await filter_by_keyword(message, whitelist, blacklist):
+                    logger.debug(f"Mensagem de {chat_id_str} filtrada por palavra-chave em '{redirection_id}'")
+                    continue
 
-                    elif message.media:
-                        caption = None
-                        entities = message.entities if hasattr(message, "entities") else None
-                        if message.text:
-                            logger.info(
-                                f"Legenda original da mídia: '{message.text}', Entidades: {entities}"
-                            )
-                            clean_caption = clean_formatting_markers(message.text)
-                            if has_premium_features(message) or (
-                                entities and not config.get("transformations", {}).get("text")
-                            ):
-                                if entities:
-                                    for entity in entities:
-                                        logger.info(
-                                            f"Entidade da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                        )
-                                adjusted_entities = await adjust_entities(
-                                    message.text, clean_caption, entities
-                                )
-                                caption = clean_caption
-                                entities = adjusted_entities
-                                if adjusted_entities:
-                                    for entity in adjusted_entities:
-                                        logger.info(
-                                            f"Entidade ajustada da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                        )
-                            else:
-                                transformed_caption = (
-                                    await apply_text_transformations(
-                                        message.text,
-                                        config.get("transformations", {}).get("text", {}),
-                                    )
-                                    if config.get("transformations", {}).get("text")
-                                    else message.text
-                                )
-                                clean_caption = clean_formatting_markers(message.text)
-                                adjusted_entities = await adjust_entities(
-                                    message.text, clean_caption, entities
-                                )
-                                caption = clean_caption
-                                entities = adjusted_entities
-                                logger.info(
-                                    f"Legenda transformada: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}"
-                                )
-                                if adjusted_entities:
-                                    for entity in adjusted_entities:
-                                        logger.info(
-                                            f"Entidade ajustada da legenda: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                        )
+                # Preparar texto e entidades (suporte a emojis premium)
+                text = message.text or message.caption or ""
+                entities = message.entities or message.caption_entities or []
+                if entities:
+                    entities = [
+                        MessageEntityCustomEmoji(
+                            offset=entity.offset,
+                            length=entity.length,
+                            custom_emoji_id=entity.custom_emoji_id
+                        ) if entity.type == "custom_emoji" else entity
+                        for entity in entities
+                    ]
 
-                        if hasattr(message.media, "photo") and config.get("transformations", {}).get(
-                            "watermark"
-                        ):
-                            try:
-                                logger.info(f"[DOWNLOAD] Baixando imagem para aplicação de marca d'água")
-                                image_bytes = await client.download_media(message.media, bytes)
-                                logger.info(f"[DOWNLOAD_SUCESSO] Imagem baixada com sucesso: {len(image_bytes)} bytes")
-                                watermarked_image = await add_watermark_to_image(
-                                    image_bytes, config["transformations"]["watermark"]
-                                )
-                                logger.info(f"[ENVIO] Enviando imagem com marca d'água para {dest_id}")
-                                try:
-                                    sent_message = await client.send_file(
-                                        int(dest_id),
-                                        file=watermarked_image,
-                                        caption=caption,
-                                        formatting_entities=entities if entities else None,
-                                        parse_mode=None,
-                                        reply_to=message.reply_to_msg_id
-                                        if config.get("process_reply", False)
-                                        else None,
-                                    )
-                                    logger.info(
-                                        f"[SUCESSO] Imagem com marca d'água enviada para {dest_id}. ID: {sent_message.id}"
-                                    )
-                                    logger.info(
-                                        f"Imagem com marca d'água e legenda enviada para {dest_id} via {redir_id}"
-                                    )
-                                except Exception as e:
-                                    logger.error(f"[FALHA] Erro ao enviar imagem com legenda para {dest_id}: {e}")
-                                    logger.info(f"[RETRY] Tentando enviar imagem sem formatação para {dest_id}")
-                                    sent_message = await client.send_file(
-                                        int(dest_id),
-                                        file=watermarked_image,
-                                        caption=caption,
-                                        parse_mode=None,
-                                        reply_to=message.reply_to_msg_id
-                                        if config.get("process_reply", False)
-                                        else None,
-                                    )
-                                    logger.info(
-                                        f"[SUCESSO_RETRY] Imagem enviada sem formatação para {dest_id}. ID: {sent_message.id}"
-                                    )
-                                    logger.info(
-                                        f"Imagem com marca d'água enviada (sem legenda formatada) para {dest_id} via {redir_id}"
-                                    )
-                            except Exception as e:
-                                logger.error(f"[FALHA_WATERMARK] Erro ao aplicar marca d'água: {e}")
-                                logger.info(f"[ENVIO] Enviando imagem original (sem marca d'água) para {dest_id}")
-                                sent_message = await client.send_file(
-                                    int(dest_id),
-                                    file=message.media,
-                                    caption=caption,
-                                    formatting_entities=entities if entities else None,
-                                    parse_mode=None,
-                                    reply_to=message.reply_to_msg_id
-                                    if config.get("process_reply", False)
-                                    else None,
-                                )
-                                logger.info(
-                                    f"[SUCESSO] Imagem original enviada para {dest_id}. ID: {sent_message.id}"
-                                )
-                        else:
-                            logger.info(f"[ENVIO] Enviando mídia para {dest_id}")
-                            try:
-                                sent_message = await client.send_file(
-                                    int(dest_id),
-                                    file=message.media,
-                                    caption=caption,
-                                    formatting_entities=entities if entities else None,
-                                    parse_mode=None,
-                                    reply_to=message.reply_to_msg_id
-                                    if config.get("process_reply", False)
-                                    else None,
-                                )
-                                logger.info(
-                                    f"[SUCESSO] Mídia enviada para {dest_id}. ID: {sent_message.id}"
-                                )
-                            except Exception as e:
-                                logger.error(f"[FALHA] Erro ao enviar mídia com legenda para {dest_id}: {e}")
-                                logger.info(f"[RETRY] Tentando enviar mídia sem formatação para {dest_id}")
-                                sent_message = await client.send_file(
-                                    int(dest_id),
-                                    file=message.media,
-                                    caption=caption,
-                                    parse_mode=None,
-                                    reply_to=message.reply_to_msg_id
-                                    if config.get("process_reply", False)
-                                    else None,
-                                )
-                                logger.info(
-                                    f"[SUCESSO_RETRY] Mídia enviada sem formatação para {dest_id}. ID: {sent_message.id}"
-                                )
+                # Aplicar transformações de texto, se configuradas
+                transformations = config.get("transformations", {})
+                if transformations.get("text"):
+                    text = apply_text_transformations(text, transformations["text"])
 
-                        if hasattr(message.media, "photo"):
-                            logger.info(f"Foto enviada para {dest_id} via {redir_id}")
-                        elif hasattr(message.media, "document"):
-                            doc = message.media.document
-                            if any(
-                                attr.__class__.__name__ == "DocumentAttributeSticker"
-                                for attr in doc.attributes
-                            ):
-                                logger.info(f"[TIPO_MIDIA] Sticker enviado para {dest_id} via {redir_id}")
-                            elif any(
-                                attr.__class__.__name__ == "DocumentAttributeVideo"
-                                for attr in doc.attributes
-                            ):
-                                logger.info(f"[TIPO_MIDIA] Vídeo enviado para {dest_id} via {redir_id}")
-                            elif any(
-                                attr.__class__.__name__ == "DocumentAttributeAudio"
-                                for attr in doc.attributes
-                            ):
-                                logger.info(f"[TIPO_MIDIA] Áudio enviado para {dest_id} via {redir_id}")
-                            else:
-                                logger.info(f"[TIPO_MIDIA] Documento enviado para {dest_id} via {redir_id}")
-                        else:
-                            logger.info(f"[TIPO_MIDIA] Mídia não identificada enviada para {dest_id} via {redir_id}")
+                # Processar mídia (foto, vídeo, etc.) com transformações, se aplicável
+                media = None
+                media_type = None
+                temp_file = None
+                if message.photo:
+                    media_type = "photo"
+                    temp_file = await client.download_media(message.photo)
+                    if "watermark" in transformations:
+                        temp_file = apply_image_transformations(temp_file, transformations["watermark"])
+                    with open(temp_file, 'rb') as f:
+                        media = io.BytesIO(f.read())
+                    media.name = "photo.jpg"
+                elif message.video:
+                    media_type = "video"
+                    media = await client.download_media(message.video)
+                elif message.audio:
+                    media_type = "audio"
+                    media = await client.download_media(message.audio)
+                elif message.document:
+                    media_type = "document"
+                    media = await client.download_media(message.document)
+                elif message.sticker:
+                    media_type = "sticker"
+                    media = await client.download_media(message.sticker)
+                elif message.animation:
+                    media_type = "animation"
+                    media = await client.download_media(message.animation)
+                elif message.voice:
+                    media_type = "voice"
+                    media = await client.download_media(message.voice)
 
-                    redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(
-                        message.id, {}
-                    )
-                    redirected_messages[chat_id][message.id][dest_id] = sent_message.id
-                    logger.info(f"[TRACKING] Registrando msg_id {message.id} do chat {chat_id} redirecionada para {dest_id} como {sent_message.id}")
-
-                except Exception as e:
-                    logger.error(f"[ERRO_CRÍTICO] Erro ao enviar mensagem para {dest_id}: {e}")
-
-    @client.on(events.MessageDeleted)
-    async def handle_deleted_message(event):
-        logger.info(f"[DELETADO] Mensagem deletada detectada nos chats: {event.deleted_ids}")
-        chat_id = str(event.chat_id)
-
-        me = await client.get_me()
-        phone = me.phone
-
-        redirections = storage.get_redirections(phone)
-        if not redirections or chat_id not in redirected_messages:
-            logger.info(f"[DELETADO] Nenhum redirecionamento para mensagens deletadas em {chat_id}")
-            return
-
-        deletions = []
-        for msg_id in event.deleted_ids:
-            if msg_id in redirected_messages.get(chat_id, {}):
-                deletions.append((msg_id, redirected_messages[chat_id][msg_id].copy()))
-                logger.info(f"[DELETADO] Mensagem {msg_id} em {chat_id} encontrada para propagação de exclusão")
-
-        for redir_id, config in redirections.items():
-            if chat_id not in config["sources"]:
-                continue
-
-            for msg_id, destinations in deletions:
-                for dest_id, sent_msg_id in destinations.items():
+                # Enviar mensagem para todos os destinos configurados
+                for dest_id in config["destinations"]:
                     try:
-                        logger.info(f"[DELETADO] Tentando deletar mensagem {sent_msg_id} em {dest_id}")
-                        await client.delete_messages(int(dest_id), [sent_msg_id])
-                        logger.info(
-                            f"[DELETADO_SUCESSO] Mensagem {sent_msg_id} deletada em {dest_id} devido à exclusão em {chat_id}"
-                        )
-                    except Exception as e:
-                        logger.error(f"[DELETADO_ERRO] Erro ao deletar mensagem {sent_msg_id} em {dest_id}: {e}")
-                if msg_id in redirected_messages.get(chat_id, {}):
-                    del redirected_messages[chat_id][msg_id]
-                    logger.info(f"[TRACKING] Removendo registro de msg_id {msg_id} do chat {chat_id}")
-
-    @client.on(events.MessageEdited)
-    async def handle_edited_message(event):
-        logger.info(
-            f"[EDITADO] Mensagem editada detectada no chat_id: {event.chat_id}, msg_id: {event.message.id}"
-        )
-        chat_id = str(event.chat_id)
-
-        me = await client.get_me()
-        phone = me.phone
-
-        redirections = storage.get_redirections(phone)
-        if not redirections or chat_id not in redirected_messages:
-            logger.info(f"[EDITADO] Nenhum redirecionamento para mensagens editadas em {chat_id}")
-            return
-
-        message = event.message
-        grouped_id = getattr(message, "grouped_id", None)
-
-        is_premium = has_premium_features(message)
-        entities = message.entities if hasattr(message, "entities") else None
-
-        for redir_id, config in redirections.items():
-            if chat_id not in config["sources"]:
-                continue
-
-            if message.id in redirected_messages.get(chat_id, {}):
-                for dest_id, sent_msg_id in redirected_messages[chat_id][message.id].items():
-                    try:
-                        logger.info(f"[EDITADO] Processando edição da mensagem {message.id} para {dest_id} (msg destino: {sent_msg_id})")
-                        
-                        if grouped_id:
-                            logger.info(f"[EDITADO] Mensagem {message.id} pertence a um álbum (grouped_id: {grouped_id})")
-                            album_messages = []
-                            album_sent_ids = []
-                            for src_msg_id, destinations in redirected_messages[chat_id].items():
-                                if dest_id in destinations:
-                                    try:
-                                        src_msg = await client.get_messages(
-                                            int(chat_id), ids=src_msg_id
-                                        )
-                                        if src_msg and getattr(src_msg, "grouped_id", None) == grouped_id:
-                                            album_messages.append(src_msg)
-                                            album_sent_ids.append(destinations[dest_id])
-                                            logger.info(f"[EDITADO] Mensagem {src_msg_id} pertence ao mesmo álbum")
-                                    except Exception as e:
-                                        logger.error(
-                                            f"[EDITADO_ERRO] Erro ao recuperar mensagem original {src_msg_id}: {e}"
-                                        )
-
-                            if album_messages:
-                                files = []
-                                caption = None
-                                entities = None
-                                if message.text:
-                                    logger.info(
-                                        f"[EDITADO] Legenda original do álbum editado: '{message.text}', Entidades: {entities}"
-                                    )
-                                    clean_text = clean_formatting_markers(message.text)
-                                    if is_premium or (
-                                        entities
-                                        and not config.get("transformations", {}).get("text")
-                                    ):
-                                        if entities:
-                                            for entity in entities:
-                                                logger.info(
-                                                    f"[EDITADO] Entidade da legenda do álbum editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                                )
-                                        adjusted_entities = await adjust_entities(
-                                            message.text, clean_text, entities
-                                        )
-                                        caption = clean_text
-                                        entities = adjusted_entities
-                                        if adjusted_entities:
-                                            for entity in adjusted_entities:
-                                                logger.info(
-                                                    f"[EDITADO] Entidade ajustada da legenda do álbum editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                                )
-                                    else:
-                                        transformed_caption = (
-                                            await apply_text_transformations(
-                                                message.text,
-                                                config.get("transformations", {}).get("text", {}),
-                                            )
-                                            if config.get("transformations", {}).get("text")
-                                            else message.text
-                                        )
-                                        clean_text = clean_formatting_markers(message.text)
-                                        adjusted_entities = await adjust_entities(
-                                            message.text, clean_text, entities
-                                        )
-                                        caption = clean_text
-                                        entities = adjusted_entities
-                                        logger.info(
-                                            f"[EDITADO] Legenda transformada do álbum: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}"
-                                        )
-                                        if adjusted_entities:
-                                            for entity in adjusted_entities:
-                                                logger.info(
-                                                    f"[EDITADO] Entidade ajustada da legenda do álbum editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                                )
-
-                                for msg in album_messages:
-                                    if hasattr(msg.media, "photo") and config.get(
-                                        "transformations", {}
-                                    ).get("watermark"):
-                                        try:
-                                            logger.info(f"[EDITADO_DOWNLOAD] Baixando imagem para aplicação de marca d'água")
-                                            image_bytes = await client.download_media(
-                                                msg.media, bytes
-                                            )
-                                            watermarked_image = await add_watermark_to_image(
-                                                image_bytes, config["transformations"]["watermark"]
-                                            )
-                                            files.append(watermarked_image)
-                                            logger.info(
-                                                f"[EDITADO] Marca d'água aplicada a imagem em álbum editado"
-                                            )
-                                        except Exception as e:
-                                            logger.error(
-                                                f"[EDITADO_ERRO] Erro ao aplicar marca d'água em álbum editado: {e}"
-                                            )
-                                            files.append(msg.media)
-                                    else:
-                                        files.append(msg.media)
-
-                                logger.info(f"[EDITADO_ENVIO] Reenviando álbum editado para {dest_id} com {len(files)} mídias")
-                                
-                                try:
-                                    new_sent_messages = await client.send_file(
-                                        int(dest_id),
-                                        file=files,
-                                        caption=caption,
-                                        formatting_entities=entities if entities else None,
-                                        parse_mode=None,
-                                        album=True,
-                                    )
-                                    
-                                    if isinstance(new_sent_messages, list):
-                                        sent_ids = [msg.id for msg in new_sent_messages]
-                                        logger.info(
-                                            f"[EDITADO_SUCESSO] Álbum reenviado para {dest_id}. IDs: {sent_ids}"
-                                        )
-                                    else:
-                                        logger.info(
-                                            f"[EDITADO_SUCESSO] Álbum reenviado para {dest_id}. ID: {new_sent_messages.id}"
-                                        )
-                                    
-                                except Exception as e:
-                                    logger.error(f"[EDITADO_FALHA] Erro ao reenviar álbum editado: {e}")
-                                    
-                                    logger.info(f"[EDITADO_RETRY] Tentando reenviar álbum sem formatação")
-                                    
-                                    new_sent_messages = await client.send_file(
-                                        int(dest_id),
-                                        file=files,
-                                        caption=caption,
-                                        parse_mode=None,
-                                        album=True,
-                                    )
-                                    
-                                    if isinstance(new_sent_messages, list):
-                                        sent_ids = [msg.id for msg in new_sent_messages]
-                                        logger.info(
-                                            f"[EDITADO_SUCESSO_RETRY] Álbum reenviado sem formatação para {dest_id}. IDs: {sent_ids}"
-                                        )
-                                    else:
-                                        logger.info(
-                                            f"[EDITADO_SUCESSO_RETRY] Álbum reenviado sem formatação para {dest_id}. ID: {new_sent_messages.id}"
-                                        )
-
-                                logger.info(f"[EDITADO_DELETE] Deletando mensagens antigas do álbum: {album_sent_ids}")
-                                await client.delete_messages(int(dest_id), album_sent_ids)
-                                
-                                for idx, src_msg in enumerate(album_messages):
-                                    if isinstance(new_sent_messages, list) and idx < len(
-                                        new_sent_messages
-                                    ):
-                                        redirected_messages[chat_id][src_msg.id][dest_id] = (
-                                            new_sent_messages[idx].id
-                                        )
-                                        logger.info(f"[EDITADO_TRACKING] Atualizando rastreamento: {src_msg.id} -> {dest_id}:{new_sent_messages[idx].id}")
-                                    else:
-                                        redirected_messages[chat_id][src_msg.id][dest_id] = (
-                                            new_sent_messages.id
-                                        )
-                                        logger.info(f"[EDITADO_TRACKING] Atualizando rastreamento: {src_msg.id} -> {dest_id}:{new_sent_messages.id}")
-
-                                logger.info(f"[EDITADO] Álbum editado reenviado para {dest_id} via {redir_id}")
-                                continue
-
-                        if message.text and not message.media:
-                            logger.info(
-                                f"[EDITADO] Texto original editado: '{message.text}', Entidades: {entities}"
+                        if media:
+                            if media_type == "photo":
+                                await client.send_photo(
+                                    chat_id=dest_id,
+                                    photo=media,
+                                    caption=text if text else None,
+                                    entities=entities if text else None,
+                                    disable_notification=True
+                                )
+                            elif media_type == "video":
+                                await client.send_video(
+                                    chat_id=dest_id,
+                                    video=media,
+                                    caption=text if text else None,
+                                    entities=entities if text else None,
+                                    disable_notification=True
+                                )
+                            elif media_type == "audio":
+                                await client.send_audio(
+                                    chat_id=dest_id,
+                                    audio=media,
+                                    caption=text if text else None,
+                                    entities=entities if text else None,
+                                    disable_notification=True
+                                )
+                            elif media_type == "document":
+                                await client.send_document(
+                                    chat_id=dest_id,
+                                    document=media,
+                                    caption=text if text else None,
+                                    entities=entities if text else None,
+                                    disable_notification=True
+                                )
+                            elif media_type == "sticker":
+                                await client.send_sticker(
+                                    chat_id=dest_id,
+                                    sticker=media,
+                                    disable_notification=True
+                                )
+                            elif media_type == "animation":
+                                await client.send_animation(
+                                    chat_id=dest_id,
+                                    animation=media,
+                                    caption=text if text else None,
+                                    entities=entities if text else None,
+                                    disable_notification=True
+                                )
+                            elif media_type == "voice":
+                                await client.send_voice(
+                                    chat_id=dest_id,
+                                    voice=media,
+                                    caption=text if text else None,
+                                    entities=entities if text else None,
+                                    disable_notification=True
+                                )
+                        elif text:
+                            await client.send_message(
+                                chat_id=dest_id,
+                                text=text,
+                                entities=entities,
+                                disable_web_page_preview=True,
+                                disable_notification=True
                             )
-                            clean_text = clean_formatting_markers(message.text)
-                            if is_premium or (
-                                entities and not config.get("transformations", {}).get("text")
-                            ):
-                                if entities:
-                                    for entity in entities:
-                                        logger.info(
-                                            f"[EDITADO] Entidade do texto editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                        )
-                                adjusted_entities = await adjust_entities(
-                                    message.text, clean_text, entities
-                                )
-                                if adjusted_entities:
-                                    for entity in adjusted_entities:
-                                        logger.info(
-                                            f"[EDITADO] Entidade ajustada do texto editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                        )
-                                
-                                logger.info(f"[EDITADO_DELETE] Deletando mensagem antiga {sent_msg_id} em {dest_id}")
-                                await client.delete_messages(int(dest_id), [sent_msg_id])
-                                
-                                logger.info(f"[EDITADO_ENVIO] Enviando nova mensagem com texto formatado para {dest_id}")
-                                try:
-                                    new_sent_message = await client.send_message(
-                                        int(dest_id),
-                                        clean_text,
-                                        formatting_entities=adjusted_entities
-                                        if adjusted_entities
-                                        else None,
-                                        parse_mode=None,
-                                        reply_to=None,
-                                    )
-                                    
-                                    logger.info(
-                                        f"[EDITADO_SUCESSO] Nova mensagem enviada para {dest_id}. ID: {new_sent_message.id}"
-                                    )
-                                    
-                                    redirected_messages[chat_id][message.id][dest_id] = (
-                                        new_sent_message.id
-                                    )
-                                    logger.info(f"[EDITADO_TRACKING] Atualizando rastreamento: {message.id} -> {dest_id}:{new_sent_message.id}")
-                                    
-                                    logger.info(
-                                        f"[EDITADO] Mensagem premium ou formatada recriada em {dest_id} - Texto enviado: '{clean_text}', Entidades: {adjusted_entities}"
-                                    )
-                                except Exception as e:
-                                    logger.error(f"[EDITADO_FALHA] Erro ao recriar mensagem com entidades: {e}")
-                                    
-                                    logger.info(f"[EDITADO_RETRY] Tentando enviar texto editado sem formatação")
-                                    
-                                    new_sent_message = await client.send_message(
-                                        int(dest_id),
-                                        clean_text,
-                                        parse_mode=None,
-                                        reply_to=None,
-                                    )
-                                    
-                                    logger.info(
-                                        f"[EDITADO_SUCESSO_RETRY] Mensagem enviada sem formatação para {dest_id}. ID: {new_sent_message.id}"
-                                    )
-                                    
-                                    redirected_messages[chat_id][message.id][dest_id] = (
-                                        new_sent_message.id
-                                    )
-                                    logger.info(f"[EDITADO_TRACKING] Atualizando rastreamento: {message.id} -> {dest_id}:{new_sent_message.id}")
-                                    
-                                    logger.info(
-                                        f"[EDITADO] Mensagem recriada como texto simples em {dest_id} - Texto enviado: '{clean_text}'"
-                                    )
-                            else:
-                                transformed_text = (
-                                    await apply_text_transformations(
-                                        message.text,
-                                        config.get("transformations", {}).get("text", {}),
-                                    )
-                                    if config.get("transformations", {}).get("text")
-                                    else message.text
-                                )
-                                clean_text = clean_formatting_markers(message.text)
-                                adjusted_entities = await adjust_entities(
-                                    message.text, clean_text, entities
-                                )
-                                logger.info(
-                                    f"[EDITADO] Texto transformado editado: '{transformed_text}', Entidades ajustadas: {adjusted_entities}"
-                                )
-                                if adjusted_entities:
-                                    for entity in adjusted_entities:
-                                        logger.info(
-                                            f"[EDITADO] Entidade ajustada do texto editado: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                        )
-                                
-                                logger.info(f"[EDITADO_EDIT] Editando mensagem {sent_msg_id} em {dest_id}")
-                                await client.edit_message(
-                                    int(dest_id),
-                                    sent_msg_id,
-                                    clean_text,
-                                    formatting_entities=adjusted_entities if adjusted_entities else None,
-                                )
-                                
-                                logger.info(
-                                    f"[EDITADO_SUCESSO] Mensagem {sent_msg_id} editada em {dest_id}"
-                                )
-                                
-                                logger.info(
-                                    f"[EDITADO] Mensagem {sent_msg_id} editada em {dest_id} - Texto enviado: '{clean_text}', Entidades: {adjusted_entities}"
-                                )
-
-                        elif message.media:
-                            caption = None
-                            entities = message.entities if hasattr(message, "entities") else None
-                            if message.text:
-                                logger.info(
-                                    f"[EDITADO] Legenda original da mídia editada: '{message.text}', Entidades: {entities}"
-                                )
-                                clean_text = clean_formatting_markers(message.text)
-                                if is_premium or (
-                                    entities and not config.get("transformations", {}).get("text")
-                                ):
-                                    if entities:
-                                        for entity in entities:
-                                            logger.info(
-                                                f"[EDITADO] Entidade da legenda da mídia editada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                            )
-                                    adjusted_entities = await adjust_entities(
-                                        message.text, clean_text, entities
-                                    )
-                                    caption = clean_text
-                                    entities = adjusted_entities
-                                    if adjusted_entities:
-                                        for entity in adjusted_entities:
-                                            logger.info(
-                                                f"[EDITADO] Entidade ajustada da legenda da mídia editada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                            )
-                                else:
-                                    transformed_caption = (
-                                        await apply_text_transformations(
-                                            message.text,
-                                            config.get("transformations", {}).get("text", {}),
-                                        )
-                                        if config.get("transformations", {}).get("text")
-                                        else message.text
-                                    )
-                                    clean_text = clean_formatting_markers(message.text)
-                                    adjusted_entities = await adjust_entities(
-                                        message.text, clean_text, entities
-                                    )
-                                    caption = clean_text
-                                    entities = adjusted_entities
-                                    logger.info(
-                                        f"[EDITADO] Legenda transformada da mídia: '{transformed_caption}', Entidades ajustadas: {adjusted_entities}"
-                                    )
-                                    if adjusted_entities:
-                                        for entity in adjusted_entities:
-                                            logger.info(
-                                                f"[EDITADO] Entidade ajustada da legenda da mídia editada: {entity.__class__.__name__}, offset={entity.offset}, length={entity.length}"
-                                            )
-
-                            if hasattr(message.media, "photo") and config.get(
-                                "transformations", {}
-                            ).get("watermark"):
-                                try:
-                                    logger.info(f"[EDITADO_DOWNLOAD] Baixando imagem editada para aplicação de marca d'água")
-                                    image_bytes = await client.download_media(message.media, bytes)
-                                    watermarked_image = await add_watermark_to_image(
-                                        image_bytes, config["transformations"]["watermark"]
-                                    )
-                                    
-                                    logger.info(f"[EDITADO_ENVIO] Enviando imagem editada com marca d'água para {dest_id}")
-                                    try:
-                                        new_sent_message = await client.send_file(
-                                            int(dest_id),
-                                            file=watermarked_image,
-                                            caption=caption,
-                                            formatting_entities=entities if entities else None,
-                                            parse_mode=None,
-                                        )
-                                        
-                                        logger.info(
-                                            f"[EDITADO_SUCESSO] Imagem editada com marca d'água enviada para {dest_id}. ID: {new_sent_message.id}"
-                                        )
-                                        
-                                        logger.info(
-                                            f"[EDITADO] Imagem editada com marca d'água reenviada para {dest_id}"
-                                        )
-                                    except Exception as e:
-                                        logger.error(f"[EDITADO_FALHA] Erro ao reenviar imagem editada com legenda: {e}")
-                                        
-                                        logger.info(f"[EDITADO_RETRY] Tentando reenviar imagem editada sem formatação")
-                                        
-                                        new_sent_message = await client.send_file(
-                                            int(dest_id),
-                                            file=watermarked_image,
-                                            caption=caption,
-                                            parse_mode=None,
-                                        )
-                                        
-                                        logger.info(
-                                            f"[EDITADO_SUCESSO_RETRY] Imagem editada enviada sem formatação para {dest_id}. ID: {new_sent_message.id}"
-                                        )
-                                        
-                                        logger.info(
-                                            f"[EDITADO] Imagem editada com marca d'água reenviada (sem legenda formatada) para {dest_id}"
-                                        )
-                                except Exception as e:
-                                    logger.error(f"[EDITADO_FALHA_WATERMARK] Erro ao aplicar marca d'água em imagem editada: {e}")
-                                    
-                                    logger.info(f"[EDITADO_RETRY] Tentando reenviar a mídia original editada")
-                                    
-                                    new_sent_message = await client.send_file(
-                                        int(dest_id),
-                                        file=message.media,
-                                        caption=caption,
-                                        formatting_entities=entities if entities else None,
-                                        parse_mode=None,
-                                    )
-                                    
-                                    logger.info(
-                                        f"[EDITADO_SUCESSO_RETRY] Mídia original editada enviada para {dest_id}. ID: {new_sent_message.id}"
-                                    )
-                            else:
-                                logger.info(f"[EDITADO_ENVIO] Enviando mídia editada para {dest_id}")
-                                try:
-                                    new_sent_message = await client.send_file(
-                                        int(dest_id),
-                                        file=message.media,
-                                        caption=caption,
-                                        formatting_entities=entities if entities else None,
-                                        parse_mode=None,
-                                    )
-                                    
-                                    logger.info(
-                                        f"[EDITADO_SUCESSO] Mídia editada enviada para {dest_id}. ID: {new_sent_message.id}"
-                                    )
-                                except Exception as e:
-                                    logger.error(f"[EDITADO_FALHA] Erro ao reenviar mídia editada com legenda: {e}")
-                                    
-                                    logger.info(f"[EDITADO_RETRY] Tentando reenviar mídia editada sem formatação")
-                                    
-                                    new_sent_message = await client.send_file(
-                                        int(dest_id),
-                                        file=message.media,
-                                        caption=caption,
-                                        parse_mode=None,
-                                    )
-                                    
-                                    logger.info(
-                                        f"[EDITADO_SUCESSO_RETRY] Mídia editada enviada sem formatação para {dest_id}. ID: {new_sent_message.id}"
-                                    )
-
-                            logger.info(f"[EDITADO_DELETE] Deletando mensagem antiga {sent_msg_id} em {dest_id}")
-                            await client.delete_messages(int(dest_id), [sent_msg_id])
-                            
-                            redirected_messages[chat_id][message.id][dest_id] = new_sent_message.id
-                            logger.info(f"[EDITADO_TRACKING] Atualizando rastreamento: {message.id} -> {dest_id}:{new_sent_message.id}")
-                            
-                            logger.info(
-                                f"[EDITADO] Mídia editada reenviada para {dest_id} como {new_sent_message.id} via {redir_id}"
-                            )
-
+                        logger.info(f"Mensagem redirecionada de {chat_id_str} para {dest_id} em '{redirection_id}'")
                     except Exception as e:
-                        logger.error(f"[EDITADO_ERRO_CRÍTICO] Erro ao editar mensagem {sent_msg_id} em {dest_id}: {e}")
-
-    logger.info("Manipuladores de mensagens configurados com sucesso")
+                        logger.error(f"Erro ao redirecionar para {dest_id} em '{redirection_id}': {e}")
+                    finally:
+                        if media and hasattr(media, "close"):
+                            media.close()
+                        if temp_file and os.path.exists(temp_file):
+                            try:
+                                os.remove(temp_file)
+                            except Exception as e:
+                                logger.error(f"Erro ao remover arquivo temporário {temp_file}: {e}")
+        except Exception as e:
+            logger.error(f"Erro geral ao processar mensagem de {chat_id_str}: {e}")

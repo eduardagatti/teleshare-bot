@@ -1,31 +1,29 @@
+# utils/filters.py
 async def should_filter_message(message, filters):
     """
     Verifica se a mensagem deve ser filtrada com base nas configurações
     Retorna True se a mensagem deve ser ignorada
     """
     # Se o filtro estiver ativo (True) e a mensagem tiver esse atributo, deve ser filtrada
-    if filters.get("text", False) and hasattr(message, 'text') and message.text:
+    if filters.get("text", False) and message.text:
         return True
-    if filters.get("photo", False) and hasattr(message, 'photo') and message.photo:
+    if filters.get("photo", False) and message.photo:
         return True
-    if filters.get("video", False) and hasattr(message, 'video') and message.video:
+    if filters.get("video", False) and message.video:
         return True
-    if filters.get("audio", False) and hasattr(message, 'audio') and message.audio:
+    if filters.get("audio", False) and message.audio:
         return True
-    if filters.get("document", False) and hasattr(message, 'document') and message.document:
+    if filters.get("document", False) and message.document:
         return True
-    if filters.get("sticker", False) and hasattr(message, 'sticker') and message.sticker:
+    if filters.get("sticker", False) and message.sticker:
         return True
-    if filters.get("animation", False) and (
-        (hasattr(message, 'animation') and message.animation) or 
-        (hasattr(message, 'gif') and message.gif)
-    ):
+    if filters.get("animation", False) and (message.animation or message.gif):
         return True
-    if filters.get("voice", False) and hasattr(message, 'voice') and message.voice:
+    if filters.get("voice", False) and message.voice:
         return True
-    if filters.get("forward", False) and hasattr(message, 'forward') and message.forward:
+    if filters.get("forward", False) and message.forward_date:
         return True
-    if filters.get("reply", False) and hasattr(message, 'reply_to_msg_id') and message.reply_to_msg_id:
+    if filters.get("reply", False) and message.reply_to_message_id:
         return True
     return False
 
@@ -34,7 +32,7 @@ async def filter_by_keyword(message, whitelist=None, blacklist=None):
     Filtra mensagens por palavras-chave
     Retorna True se a mensagem deve ser ignorada
     """
-    if not hasattr(message, 'text') or not message.text:
+    if not message.text:
         return False
     
     # Se whitelist estiver definida, verifica se pelo menos uma palavra da whitelist está na mensagem
