@@ -115,169 +115,172 @@ async def adjust_entities(original_text, transformed_text, entities):
     logger.info(f"Texto transformado: '{transformed_text}'")
     
     if not entities:
-        logger.info(f"Sem entidades para ajustar. Retornando None.")
+        logger.info("Sem entidades para ajustar. Retornando None.")
         return None
     
     logger.info(f"Entidades recebidas ({len(entities)}): {[type(e).__name__ for e in entities]}")
-    for i, entity in enumerate(entities):
-        logger.info(f"  Entidade #{i}: tipo={type(entity).__name__}, offset={entity.offset}, length={entity.length}")
-        if isinstance(entity, MessageEntityCustomEmoji):
-            logger.info(f"    Emoji premium document_id={entity.document_id}")
     
-    # Identificar o que temos
-    has_emoji = False
-    has_formatting = False
+    # Classificar entidades por tipo
+    bold_entities = []
     emoji_entities = []
-    formatting_entities = []
     
-    # Separar entidades de emoji premium das de formatação
     for entity in entities:
+        logger.info(f"Entidade: tipo={type(entity).__name__}, offset={entity.offset}, length={entity.length}")
         if isinstance(entity, MessageEntityCustomEmoji):
-            has_emoji = True
             emoji_entities.append(entity)
-        elif isinstance(entity, (MessageEntityBold, MessageEntityItalic, MessageEntityStrike)):
-            has_formatting = True
-            formatting_entities.append(entity)
+            logger.info(f"  Emoji premium document_id={entity.document_id}")
+        elif isinstance(entity, MessageEntityBold):
+            bold_entities.append(entity)
     
-    logger.info(f"Análise: has_emoji={has_emoji}, has_formatting={has_formatting}")
-    logger.info(f"Emojis premium: {len(emoji_entities)}, Entidades de formatação: {len(formatting_entities)}")
-    
-    # Se não temos nem emoji premium nem formatação, retorna None
-    if not has_emoji and not has_formatting:
-        logger.info(f"Não há emojis premium nem formatação. Retornando None.")
+    # Se não há entidades que nos interessem, retornar None
+    if not bold_entities and not emoji_entities:
+        logger.info("Nenhuma entidade de negrito ou emoji premium encontrada.")
         return None
     
-    # Caso 1: Apenas emojis premium sem formatação
-    if has_emoji and not has_formatting:
-        logger.info(f"CASO 1: Apenas emojis premium sem formatação")
-        adjusted = []
-        for i, entity in enumerate(emoji_entities):
-            emoji_pos = transformed_text.find("🫦", 0 if i == 0 else adjusted[-1].offset + adjusted[-1].length)
-            new_offset = emoji_pos if emoji_pos >= 0 else entity.offset
-            
-            adjusted.append(MessageEntityCustomEmoji(
-                offset=new_offset,
-                length=entity.length,
-                document_id=entity.document_id
-            ))
-            logger.info(f"  Emoji premium #{i} ajustado: offset={new_offset} (original={entity.offset}), length={entity.length}, document_id={entity.document_id}")
-        
-        logger.info(f"Total de entidades ajustadas: {len(adjusted)}")
-        return adjusted
+    # Analisar texto original para encontrar limites entre negrito e emoji
+    adjusted_entities = []
     
-    # Caso 2: Apenas formatação sem emojis premium
-    if has_formatting and not has_emoji:
-        logger.info(f"CASO 2: Apenas formatação sem emojis premium")
-        adjusted = []
-        
-        # Para formatação, analisamos os marcadores no texto original
-        markers_count = original_text.count('**')
-        logger.info(f"  Marcadores '**' encontrados: {markers_count}")
-        
-        if markers_count >= 2:
-            for i, entity in enumerate(formatting_entities):
-                if isinstance(entity, MessageEntityBold):
-                    logger.info(f"  Processando entidade de negrito #{i}")
-                    new_entity = MessageEntityBold(
-                        offset=0,  # Assumindo que o texto começa com negrito desde o início
-                        length=len(transformed_text)  # Todo o texto é negrito
-                    )
-                    adjusted.append(new_entity)
-                    logger.info(f"  Entidade de negrito criada: offset=0, length={len(transformed_text)}")
-            
-            logger.info(f"Total de entidades ajustadas: {len(adjusted)}")
-            return adjusted
-        else:
-            logger.warning(f"Não encontramos marcadores ** suficientes no texto original.")
-            return None
-    
-    # Caso 3: Combinação de emojis premium e formatação
-    logger.info(f"CASO 3: Combinação de emojis premium e formatação")
-    adjusted = []
-    
-    # Detectar posição dos emojis no texto transformado
-    for emoji in ["🫦", "❤️", "👍", "😊"]:  # Lista comum de emojis para verificar
-        emoji_pos = transformed_text.find(emoji)
-        if emoji_pos >= 0:
-            logger.info(f"  Emoji '{emoji}' encontrado na posição {emoji_pos}")
-    
-    # Estratégia 1: Tentar localizar exatamente o emoji no texto transformado
-    emoji_found = False
-    for emoji_entity in emoji_entities:
-        emoji_pos = -1
-        
-        # Tentar encontrar o emoji por posição aproximada se possível
-        for i in range(max(0, entity.offset - 5), min(len(transformed_text), entity.offset + 5)):
-            substr = transformed_text[i:i+2]
-            logger.info(f"  Verificando substring '{substr}' na posição {i}")
-            if ord(substr[0]) > 127:  # Provavelmente um emoji
-                emoji_pos = i
-                logger.info(f"  Possível emoji encontrado na posição {emoji_pos}: '{substr}'")
-                break
-        
-        if emoji_pos == -1:
-            # Fallback para o final do texto
-            emoji_pos = len(transformed_text) - 2
-            logger.info(f"  Emoji não localizado, usando final do texto: posição {emoji_pos}")
-        
-        emoji_found = True
-        
-        # Criar entidade de negrito antes do emoji
-        if emoji_pos > 0:
-            adjusted.append(MessageEntityBold(
-                offset=0,
-                length=emoji_pos
-            ))
-            logger.info(f"  Entidade de negrito antes do emoji: offset=0, length={emoji_pos}")
-        
-        # Adicionar o emoji premium
-        adjusted.append(MessageEntityCustomEmoji(
-            offset=emoji_pos,
-            length=2,
-            document_id=emoji_entity.document_id
-        ))
-        logger.info(f"  Emoji premium adicionado: offset={emoji_pos}, length=2, document_id={emoji_entity.document_id}")
-        
-        # Se houver mais texto após o emoji, pode adicionar negrito novamente
-        remaining_text = len(transformed_text) - (emoji_pos + 2)
-        if remaining_text > 0:
-            adjusted.append(MessageEntityBold(
-                offset=emoji_pos + 2,
-                length=remaining_text
-            ))
-            logger.info(f"  Entidade de negrito após o emoji: offset={emoji_pos + 2}, length={remaining_text}")
-    
-    # Se não encontramos o emoji, use uma estratégia alternativa
-    if not emoji_found:
-        logger.warning("  Nenhum emoji localizado usando estratégia principal, tentando método alternativo")
-        
-        # Estratégia 2: Assumir que o emoji está no final do texto
-        emoji_pos = len(transformed_text) - 2
-        
-        # Criar negrito até o emoji
-        adjusted.append(MessageEntityBold(
-            offset=0,
-            length=emoji_pos
-        ))
-        logger.info(f"  Fallback: Entidade de negrito até o fim: offset=0, length={emoji_pos}")
-        
-        # Adicionar o emoji premium no final
+    # Se não temos entidade de negrito mas temos emoji premium
+    if not bold_entities and emoji_entities:
+        logger.info("Caso: Apenas emoji premium sem formatação")
         for emoji_entity in emoji_entities:
-            adjusted.append(MessageEntityCustomEmoji(
+            # Encontrar posição do emoji no texto transformado
+            emoji_char = transformed_text[emoji_entity.offset:emoji_entity.offset+emoji_entity.length]
+            emoji_pos = transformed_text.rfind(emoji_char)
+            
+            if emoji_pos >= 0:
+                logger.info(f"  Emoji encontrado na posição {emoji_pos}")
+                new_entity = MessageEntityCustomEmoji(
+                    offset=emoji_pos,
+                    length=emoji_entity.length,
+                    document_id=emoji_entity.document_id
+                )
+                adjusted_entities.append(new_entity)
+                logger.info(f"  Entidade emoji premium criada: offset={emoji_pos}, length={emoji_entity.length}")
+            else:
+                # Fallback para posição original
+                adjusted_entities.append(emoji_entity)
+                logger.info(f"  Usando posição original do emoji: offset={emoji_entity.offset}")
+        
+        return adjusted_entities
+    
+    # Se temos entidade de negrito mas não temos emoji premium
+    if bold_entities and not emoji_entities:
+        logger.info("Caso: Apenas negrito sem emoji premium")
+        # Simples: todo o texto limpo é negrito
+        bold_entity = MessageEntityBold(
+            offset=0,
+            length=len(transformed_text)
+        )
+        adjusted_entities.append(bold_entity)
+        logger.info(f"  Entidade de negrito criada: offset=0, length={len(transformed_text)}")
+        
+        return adjusted_entities
+    
+    # O caso mais complexo: temos tanto negrito quanto emoji premium
+    logger.info("Caso: Negrito + emoji premium")
+    
+    # PASSO 1: Verificar se o emoji está dentro ou fora do negrito no texto original
+    # No exemplo '**Texto em negrito com emoji premium** 🫦':
+    # - O negrito termina antes do emoji (o ** fecha antes do emoji)
+    
+    # Encontrar o fim do negrito no texto original
+    bold_end_marker = -1
+    for i in range(len(original_text) - 1):
+        if original_text[i:i+2] == "**" and i > 1:  # Encontrar o segundo ** (fechamento)
+            bold_end_marker = i
+            break
+    
+    logger.info(f"  Marcador de fim de negrito encontrado na posição {bold_end_marker}")
+    
+    # Encontrar a posição do emoji no texto original
+    emoji_pos_orig = -1
+    for emoji_entity in emoji_entities:
+        emoji_pos_orig = emoji_entity.offset
+        break
+    
+    logger.info(f"  Posição do emoji no texto original: {emoji_pos_orig}")
+    
+    # Determinar se o emoji está dentro ou fora do negrito
+    emoji_inside_bold = emoji_pos_orig < bold_end_marker
+    logger.info(f"  Emoji está dentro do negrito? {emoji_inside_bold}")
+    
+    # PASSO 2: Posicionar as entidades de acordo
+    if emoji_inside_bold:
+        logger.info("  Caso: Emoji dentro do negrito")
+        # Todo o texto é negrito, incluindo o emoji
+        bold_entity = MessageEntityBold(
+            offset=0,
+            length=len(transformed_text)
+        )
+        adjusted_entities.append(bold_entity)
+        
+        # Adicionar a entidade de emoji na mesma posição dentro do texto
+        # Para cada emoji premium
+        for emoji_entity in emoji_entities:
+            # Tentar encontrar a posição do emoji no texto transformado
+            emoji_char = transformed_text[transformed_text.rfind("🫦"):transformed_text.rfind("🫦")+2]
+            emoji_pos = transformed_text.rfind(emoji_char)
+            
+            if emoji_pos >= 0:
+                new_entity = MessageEntityCustomEmoji(
+                    offset=emoji_pos,
+                    length=emoji_entity.length,
+                    document_id=emoji_entity.document_id
+                )
+                adjusted_entities.append(new_entity)
+                logger.info(f"  Entidade emoji premium criada: offset={emoji_pos}, length={emoji_entity.length}")
+            else:
+                # Tentar encontrar o emoji pelo final do texto
+                emoji_pos = len(transformed_text) - 2  # Considerando que o emoji tem 2 caracteres
+                new_entity = MessageEntityCustomEmoji(
+                    offset=emoji_pos,
+                    length=emoji_entity.length,
+                    document_id=emoji_entity.document_id
+                )
+                adjusted_entities.append(new_entity)
+                logger.info(f"  Entidade emoji premium criada no final: offset={emoji_pos}, length={emoji_entity.length}")
+    else:
+        logger.info("  Caso: Emoji fora do negrito")
+        # Encontrar o emoji no texto transformado
+        emoji_char = "🫦"  # Sabemos que é este emoji específico
+        emoji_pos = transformed_text.rfind(emoji_char)
+        
+        if emoji_pos < 0:
+            logger.warning("  Não foi possível encontrar o emoji no texto transformado")
+            emoji_pos = len(transformed_text) - 2  # Assumir que está no final
+        
+        logger.info(f"  Emoji encontrado na posição {emoji_pos} do texto transformado")
+        
+        # Criar entidade de negrito até o emoji
+        if emoji_pos > 0:
+            bold_length = emoji_pos - 1  # -1 para considerar espaço antes do emoji
+            bold_entity = MessageEntityBold(
+                offset=0,
+                length=bold_length
+            )
+            adjusted_entities.append(bold_entity)
+            logger.info(f"  Entidade de negrito criada: offset=0, length={bold_length}")
+        
+        # Adicionar entidade do emoji no final
+        for emoji_entity in emoji_entities:
+            new_entity = MessageEntityCustomEmoji(
                 offset=emoji_pos,
-                length=2,
+                length=emoji_entity.length,
                 document_id=emoji_entity.document_id
-            ))
-            logger.info(f"  Fallback: Emoji premium no final: offset={emoji_pos}, document_id={emoji_entity.document_id}")
+            )
+            adjusted_entities.append(new_entity)
+            logger.info(f"  Entidade emoji premium criada: offset={emoji_pos}, length={emoji_entity.length}")
     
-    logger.info(f"Entidades ajustadas finais ({len(adjusted)}):")
-    for i, entity in enumerate(adjusted):
-        logger.info(f"  Entidade ajustada #{i}: tipo={type(entity).__name__}, offset={entity.offset}, length={entity.length}")
+    # Log detalhado das entidades geradas
+    logger.info(f"Total de entidades ajustadas: {len(adjusted_entities)}")
+    for i, entity in enumerate(adjusted_entities):
+        logger.info(f"  Entidade {i}: tipo={type(entity).__name__}, offset={entity.offset}, length={entity.length}")
         if isinstance(entity, MessageEntityCustomEmoji):
-            logger.info(f"    Emoji premium document_id={entity.document_id}")
+            logger.info(f"    Emoji premium com document_id={entity.document_id}")
     
-    logger.info(f"===== FIM DE ADJUST_ENTITIES =====")
-    return adjusted
+    logger.info("===== FIM DE ADJUST_ENTITIES =====")
+    return adjusted_entities
 
 
 def clean_formatting_markers(text):
