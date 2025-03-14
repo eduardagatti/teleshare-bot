@@ -109,7 +109,7 @@ async def add_watermark_to_image(image_data, watermark_text):
 
 
 async def adjust_entities(original_text, transformed_text, entities):
-    """Solução definitiva para preservar emojis premium e formatação de texto."""
+    """Ajusta entidades para preservar formatação e emojis premium."""
     logger.info(f"===== INÍCIO DE ADJUST_ENTITIES =====")
     logger.info(f"Texto original: '{original_text}'")
     logger.info(f"Texto transformado: '{transformed_text}'")
@@ -118,98 +118,36 @@ async def adjust_entities(original_text, transformed_text, entities):
         logger.info("Sem entidades para ajustar. Retornando None.")
         return None
     
-    # Separar entidades por tipo
-    bold_entities = []
-    emoji_entities = []
-    
-    # Coleção para rastrear document_ids de emojis premium
-    premium_emoji_data = []
+    new_entities = []
     
     for entity in entities:
         logger.info(f"Entidade: tipo={type(entity).__name__}, offset={entity.offset}, length={entity.length}")
-        if isinstance(entity, MessageEntityCustomEmoji):
-            emoji_entities.append(entity)
-            # Armazenar os dados do emoji premium para uso posterior
-            emoji_text = original_text[entity.offset:entity.offset+entity.length]
-            premium_emoji_data.append({
-                'text': emoji_text,
-                'document_id': entity.document_id,
-                'offset': entity.offset,
-                'length': entity.length
-            })
-            logger.info(f"  Emoji premium: text='{emoji_text}', document_id={entity.document_id}")
-        elif isinstance(entity, MessageEntityBold):
-            bold_entities.append(entity)
-    
-    # Caso não tenha entidades que nos interessem
-    if not bold_entities and not emoji_entities:
-        return None
-    
-    # PASSO 1: Localizar as posições dos emojis no texto transformado
-    emoji_positions = []
-    for emoji_data in premium_emoji_data:
-        # Tentar encontrar o emoji no texto transformado
-        emoji_text = emoji_data['text']
-        position = transformed_text.find(emoji_text)
-        if position >= 0:
-            emoji_positions.append({
-                'text': emoji_text,
-                'document_id': emoji_data['document_id'],
-                'position': position,
-                'length': emoji_data['length']
-            })
-            logger.info(f"  Emoji '{emoji_text}' encontrado na posição {position}")
-        else:
-            # Fallback - usar a última posição
-            position = len(transformed_text) - emoji_data['length']
-            emoji_positions.append({
-                'text': emoji_text,
-                'document_id': emoji_data['document_id'],
-                'position': position,
-                'length': emoji_data['length']
-            })
-            logger.info(f"  Emoji '{emoji_text}' não encontrado, usando posição {position}")
-    
-    # PASSO 2: Criar novas entidades sem sobreposição
-    new_entities = []
-    
-    # Se tem negrito, adiciona a entidade de negrito APENAS até o primeiro emoji
-    if bold_entities and emoji_positions:
-        # Ordena os emojis por posição
-        emoji_positions.sort(key=lambda x: x['position'])
-        first_emoji_pos = emoji_positions[0]['position']
         
-        # Verifica se o emoji está depois do texto em negrito
-        if first_emoji_pos > 0:
-            # Cria entidade de negrito até o primeiro emoji
-            new_entities.append(MessageEntityBold(
-                offset=0,
-                length=first_emoji_pos
+        if isinstance(entity, MessageEntityBold):
+            # Ajustar o negrito para o texto limpo (sem marcadores **)
+            new_length = len(transformed_text) if entity.length > len(transformed_text) else entity.length
+            new_entities.append(MessageEntityBold(offset=0, length=new_length))
+            logger.info(f"  Entidade de negrito ajustada: offset=0, length={new_length}")
+        
+        elif isinstance(entity, MessageEntityCustomEmoji):
+            # Preservar o emoji premium no final do texto
+            emoji_text = original_text[entity.offset:entity.offset + entity.length]
+            new_offset = transformed_text.rfind(emoji_text)
+            if new_offset == -1:
+                new_offset = len(transformed_text) - entity.length
+            new_entities.append(MessageEntityCustomEmoji(
+                offset=new_offset,
+                length=entity.length,
+                document_id=entity.document_id
             ))
-            logger.info(f"  Entidade de negrito até o emoji: offset=0, length={first_emoji_pos}")
-    # Se tem negrito mas não tem emoji, o negrito vai até o final
-    elif bold_entities:
-        new_entities.append(MessageEntityBold(
-            offset=0,
-            length=len(transformed_text)
-        ))
-        logger.info(f"  Entidade de negrito completa: offset=0, length={len(transformed_text)}")
+            logger.info(f"  Entidade emoji premium ajustada: offset={new_offset}, length={entity.length}, document_id={entity.document_id}")
     
-    # Adiciona cada emoji premium como uma entidade separada
-    for emoji_pos in emoji_positions:
-        new_entities.append(MessageEntityCustomEmoji(
-            offset=emoji_pos['position'],
-            length=emoji_pos['length'],
-            document_id=emoji_pos['document_id']
-        ))
-        logger.info(f"  Entidade emoji premium: offset={emoji_pos['position']}, document_id={emoji_pos['document_id']}")
-    
-    logger.info(f"Total de entidades criadas: {len(new_entities)}")
+    logger.info(f"Total de entidades ajustadas: {len(new_entities)}")
     for i, entity in enumerate(new_entities):
         logger.info(f"  Entidade {i}: tipo={type(entity).__name__}, offset={entity.offset}, length={entity.length}")
     
     logger.info("===== FIM DE ADJUST_ENTITIES =====")
-    return new_entities
+    return new_entities if new_entities else None
 
 
 def clean_formatting_markers(text):
@@ -369,7 +307,7 @@ async def setup_message_handlers(client, storage):
                                     if has_premium_features(caption_msg) or (
                                         entities and not config.get("transformations", {}).get("text")
                                     ):
-                                        clean_caption = clean_formatting_markers(message.text)
+                                        clean_caption = clean_formatting_markers(caption)
                                         adjusted_entities = await adjust_entities(
                                             caption, clean_caption, entities
                                         )
@@ -384,7 +322,7 @@ async def setup_message_handlers(client, storage):
                                         transformed_caption = await apply_text_transformations(
                                             caption_msg.text, config["transformations"]["text"]
                                         )
-                                        clean_caption = clean_formatting_markers(message.text)
+                                        clean_caption = clean_formatting_markers(caption)
                                         adjusted_entities = await adjust_entities(
                                             caption_msg.text, clean_caption, entities
                                         )
@@ -419,9 +357,7 @@ async def setup_message_handlers(client, storage):
                                 else:
                                     files.append(album_msg.media)
 
-                            # Log antes do envio do álbum
                             logger.info(f"[ENVIO] Iniciando envio de álbum com {len(files)} mídia(s) para chat_id: {dest_id}")
-                            
                             try:
                                 sent_messages = await client.send_file(
                                     int(dest_id),
@@ -434,8 +370,6 @@ async def setup_message_handlers(client, storage):
                                     else None,
                                     album=True,
                                 )
-                                
-                                # Log detalhado após envio bem-sucedido
                                 if isinstance(sent_messages, list):
                                     sent_ids = [msg.id for msg in sent_messages]
                                     logger.info(
@@ -445,14 +379,11 @@ async def setup_message_handlers(client, storage):
                                     logger.info(
                                         f"[SUCESSO] Álbum enviado para {dest_id} via {redir_id}. ID da mensagem: {sent_messages.id}"
                                     )
-                                
                                 logger.info(
                                     f"Álbum com {len(files)} mídia(s) e legenda enviado para {dest_id} via {redir_id} - Legenda enviada: '{caption}', Entidades: {entities}"
                                 )
                             except Exception as e:
                                 logger.error(f"[FALHA] Erro ao enviar álbum com legenda para {dest_id}: {e}")
-                                
-                                # Tentativa alternativa sem formatação
                                 logger.info(f"[RETRY] Tentando enviar álbum sem formatação para {dest_id}")
                                 sent_messages = await client.send_file(
                                     int(dest_id),
@@ -462,8 +393,6 @@ async def setup_message_handlers(client, storage):
                                     else None,
                                     album=True,
                                 )
-                                
-                                # Log após envio alternativo bem-sucedido
                                 if isinstance(sent_messages, list):
                                     sent_ids = [msg.id for msg in sent_messages]
                                     logger.info(
@@ -473,7 +402,6 @@ async def setup_message_handlers(client, storage):
                                     logger.info(
                                         f"[SUCESSO_RETRY] Álbum enviado sem formatação para {dest_id}. ID: {sent_messages.id}"
                                     )
-                                
                                 logger.info(
                                     f"Álbum com {len(files)} mídia(s) enviado (sem legenda) para {dest_id} via {redir_id}"
                                 )
@@ -504,79 +432,21 @@ async def setup_message_handlers(client, storage):
                 try:
                     entities = message.entities if hasattr(message, "entities") else None
 
-                    # INÍCIO DO TRECHO SUBSTITUÍDO PARA MENSAGENS DE TEXTO
+                    # TRECHO AJUSTADO PARA MENSAGENS DE TEXTO
                     if message.text and not message.media:
                         logger.info(f"Texto original: '{message.text}', Entidades: {entities}")
                         
                         is_premium = has_premium_features(message)
-                        is_formatted = False
-                        
-                        # Verificar se tem formatação de negrito
-                        if "**" in message.text:
-                            is_formatted = True
-                        
-                        # Limpar os marcadores de formatação do texto original
                         clean_text = clean_formatting_markers(message.text)
-                        
-                        # Criar um novo conjunto de entidades
                         new_entities = None
                         
-                        if is_formatted:
-                            # Se tem formatação (negrito), recria a entidade de negrito
-                            if "**" in message.text:
-                                new_entities = []
-                                # Adiciona entidade de negrito para todo o texto
-                                bold_length = len(clean_text)
-                                
-                                # Se também tem emojis premium, precisamos ajustar
-                                if is_premium:
-                                    # O emoji está no final do texto?
-                                    for entity in entities:
-                                        if isinstance(entity, MessageEntityCustomEmoji):
-                                            if entity.offset + entity.length >= len(message.text) - 4:
-                                                # Emoji está no final, ajustamos o comprimento do negrito
-                                                bold_length = len(clean_text) - entity.length
-                                    
-                                    # Adicionar formatação de negrito
-                                    new_entities.append(MessageEntityBold(
-                                        offset=0,
-                                        length=bold_length
-                                    ))
-                                    
-                                    # Adicionar emojis premium
-                                    for entity in entities:
-                                        if isinstance(entity, MessageEntityCustomEmoji):
-                                            new_offset = len(clean_text) - entity.length
-                                            new_entities.append(MessageEntityCustomEmoji(
-                                                offset=new_offset,
-                                                length=entity.length,
-                                                document_id=entity.document_id
-                                            ))
-                                    
-                                    logger.info(f"Entidades recriadas para texto formatado com emoji premium: {len(new_entities)} entidades")
-                                else:
-                                    # Apenas negrito sem emoji premium
-                                    new_entities.append(MessageEntityBold(
-                                        offset=0,
-                                        length=bold_length
-                                    ))
-                                    logger.info(f"Entidade de negrito criada: offset=0, length={bold_length}")
-                        elif is_premium:
-                            # Apenas emojis premium sem formatação
-                            new_entities = []
-                            for entity in entities:
-                                if isinstance(entity, MessageEntityCustomEmoji):
-                                    new_entities.append(MessageEntityCustomEmoji(
-                                        offset=entity.offset,
-                                        length=entity.length,
-                                        document_id=entity.document_id
-                                    ))
+                        if entities:
+                            new_entities = await adjust_entities(message.text, clean_text, entities)
+                            logger.info(f"Texto limpo: '{clean_text}', Novas entidades ajustadas: {new_entities}")
+                        else:
+                            logger.info(f"Texto limpo: '{clean_text}', Sem entidades para ajustar")
                         
-                        logger.info(f"Texto limpo: '{clean_text}', Novas entidades: {new_entities}")
-                        
-                        # Envio da mensagem com as novas entidades
                         logger.info(f"[ENVIO] Enviando mensagem para {dest_id}")
-                        
                         try:
                             sent_message = await client.send_message(
                                 int(dest_id),
@@ -585,29 +455,23 @@ async def setup_message_handlers(client, storage):
                                 parse_mode=None,
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
                             )
-                            
                             logger.info(f"[SUCESSO] Mensagem enviada para {dest_id} com ID {sent_message.id}")
                             
-                            if is_formatted or is_premium:
+                            if is_premium or entities:
                                 logger.info(f"Mensagem com formatação/emoji premium enviada para {dest_id} via {redir_id} - Texto: '{clean_text}'")
                             else:
                                 logger.info(f"Texto simples enviado para {dest_id} via {redir_id} - Texto: '{clean_text}'")
-                        
                         except Exception as e:
                             logger.error(f"[FALHA] Erro ao enviar mensagem formatada: {e}")
-                            
-                            # Tentativa sem formatação
                             logger.info(f"[RETRY] Tentando enviar sem formatação para {dest_id}")
-                            
                             sent_message = await client.send_message(
                                 int(dest_id),
                                 clean_text,
                                 parse_mode=None,
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
                             )
-                            
                             logger.info(f"[SUCESSO_RETRY] Mensagem enviada sem formatação para {dest_id}. ID: {sent_message.id}")
-                    # FIM DO TRECHO SUBSTITUÍDO PARA MENSAGENS DE TEXTO
+                    # FIM DO TRECHO AJUSTADO PARA MENSAGENS DE TEXTO
 
                     elif message.media:
                         caption = None
@@ -663,21 +527,13 @@ async def setup_message_handlers(client, storage):
                             "watermark"
                         ):
                             try:
-                                # Log antes do download
                                 logger.info(f"[DOWNLOAD] Baixando imagem para aplicação de marca d'água")
-                                
                                 image_bytes = await client.download_media(message.media, bytes)
-                                
-                                # Log após download
                                 logger.info(f"[DOWNLOAD_SUCESSO] Imagem baixada com sucesso: {len(image_bytes)} bytes")
-                                
                                 watermarked_image = await add_watermark_to_image(
                                     image_bytes, config["transformations"]["watermark"]
                                 )
-                                
-                                # Log antes do envio da imagem com marca d'água
                                 logger.info(f"[ENVIO] Enviando imagem com marca d'água para {dest_id}")
-                                
                                 try:
                                     sent_message = await client.send_file(
                                         int(dest_id),
@@ -689,21 +545,15 @@ async def setup_message_handlers(client, storage):
                                         if config.get("process_reply", False)
                                         else None,
                                     )
-                                    
-                                    # Log após envio bem-sucedido
                                     logger.info(
                                         f"[SUCESSO] Imagem com marca d'água enviada para {dest_id}. ID: {sent_message.id}"
                                     )
-                                    
                                     logger.info(
                                         f"Imagem com marca d'água e legenda enviada para {dest_id} via {redir_id}"
                                     )
                                 except Exception as e:
                                     logger.error(f"[FALHA] Erro ao enviar imagem com legenda para {dest_id}: {e}")
-                                    
-                                    # Tentativa alternativa sem formatação
                                     logger.info(f"[RETRY] Tentando enviar imagem sem formatação para {dest_id}")
-                                    
                                     sent_message = await client.send_file(
                                         int(dest_id),
                                         file=watermarked_image,
@@ -713,21 +563,15 @@ async def setup_message_handlers(client, storage):
                                         if config.get("process_reply", False)
                                         else None,
                                     )
-                                    
-                                    # Log após envio alternativo bem-sucedido
                                     logger.info(
                                         f"[SUCESSO_RETRY] Imagem enviada sem formatação para {dest_id}. ID: {sent_message.id}"
                                     )
-                                    
                                     logger.info(
                                         f"Imagem com marca d'água enviada (sem legenda formatada) para {dest_id} via {redir_id}"
                                     )
                             except Exception as e:
                                 logger.error(f"[FALHA_WATERMARK] Erro ao aplicar marca d'água: {e}")
-                                
-                                # Log antes do envio da imagem original
                                 logger.info(f"[ENVIO] Enviando imagem original (sem marca d'água) para {dest_id}")
-                                
                                 sent_message = await client.send_file(
                                     int(dest_id),
                                     file=message.media,
@@ -738,15 +582,11 @@ async def setup_message_handlers(client, storage):
                                     if config.get("process_reply", False)
                                     else None,
                                 )
-                                
-                                # Log após envio bem-sucedido
                                 logger.info(
                                     f"[SUCESSO] Imagem original enviada para {dest_id}. ID: {sent_message.id}"
                                 )
                         else:
-                            # Log antes do envio de mídia
                             logger.info(f"[ENVIO] Enviando mídia para {dest_id}")
-                            
                             try:
                                 sent_message = await client.send_file(
                                     int(dest_id),
@@ -758,17 +598,12 @@ async def setup_message_handlers(client, storage):
                                     if config.get("process_reply", False)
                                     else None,
                                 )
-                                
-                                # Log após envio bem-sucedido
                                 logger.info(
                                     f"[SUCESSO] Mídia enviada para {dest_id}. ID: {sent_message.id}"
                                 )
                             except Exception as e:
                                 logger.error(f"[FALHA] Erro ao enviar mídia com legenda para {dest_id}: {e}")
-                                
-                                # Tentativa alternativa sem formatação
                                 logger.info(f"[RETRY] Tentando enviar mídia sem formatação para {dest_id}")
-                                
                                 sent_message = await client.send_file(
                                     int(dest_id),
                                     file=message.media,
@@ -778,8 +613,6 @@ async def setup_message_handlers(client, storage):
                                     if config.get("process_reply", False)
                                     else None,
                                 )
-                                
-                                # Log após envio alternativo bem-sucedido
                                 logger.info(
                                     f"[SUCESSO_RETRY] Mídia enviada sem formatação para {dest_id}. ID: {sent_message.id}"
                                 )
@@ -808,7 +641,6 @@ async def setup_message_handlers(client, storage):
                         else:
                             logger.info(f"[TIPO_MIDIA] Mídia não identificada enviada para {dest_id} via {redir_id}")
 
-                    # Registra o ID da mensagem redirecionada no dicionário de rastreamento
                     redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(
                         message.id, {}
                     )
