@@ -2,7 +2,6 @@
 import logging
 import os
 from pyrogram import Client
-from pyrogram.session import Session
 from handlers.messages import setup_message_handlers
 
 logger = logging.getLogger(__name__)
@@ -33,7 +32,6 @@ class TeleShare:
             name=phone_number,
             api_id=self.api_id,
             api_hash=self.api_hash,
-            session_string=None,  # Será gerado automaticamente
             workdir=self.session_dir
         )
         
@@ -44,27 +42,31 @@ class TeleShare:
             if me.phone_number == phone_number:
                 logger.info(f"Sessão existente carregada para {phone_number}")
                 await setup_message_handlers(client, self.storage)
-                client.teleshare = self  # Vincular TeleShare ao cliente
+                client.teleshare = self
                 self.clients[phone_number] = client
                 return True  # Indica que o cliente foi iniciado com sessão salva
             else:
                 await client.stop()
                 logger.warning(f"Sessão para {phone_number} pertence a outro número")
-                os.remove(session_file)  # Remover sessão inválida
+                if os.path.exists(session_file):
+                    os.remove(session_file)  # Remover sessão inválida
         except Exception as e:
-            if "database is locked" in str(e).lower():
-                logger.error(f"Banco de dados de sessão bloqueado para {phone_number}. Removendo sessão antiga.")
+            error_msg = str(e).lower()
+            if "no such column: number" in error_msg or "database" in error_msg:
+                logger.error(f"Sessão corrompida para {phone_number}. Removendo e iniciando nova autenticação.")
                 if os.path.exists(session_file):
                     os.remove(session_file)
-            elif "auth_key" not in str(e).lower():  # Ignorar erros de autenticação inicial
+            elif "auth_key" not in error_msg:  # Ignorar erros de autenticação inicial
                 logger.error(f"Erro ao tentar carregar sessão para {phone_number}: {e}")
+            await client.stop()
         
-        # Se não há sessão válida, iniciar processo de autenticação
+        # Iniciar processo de autenticação manual
         try:
             await client.connect()
-            await client.send_code(phone_number)
+            sent_code = await client.send_code(phone_number)
             logger.info(f"Código de autenticação enviado para {phone_number}")
-            client.teleshare = self  # Vincular TeleShare ao cliente antes de retornar
+            client.teleshare = self
+            self.clients[phone_number] = client
             return client  # Retorna o cliente para autenticação manual
         except Exception as e:
             logger.error(f"Erro ao iniciar cliente para {phone_number}: {e}")

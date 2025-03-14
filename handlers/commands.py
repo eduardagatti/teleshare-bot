@@ -375,7 +375,7 @@ async def setup_command_handlers(client: Client, storage, teleshare):
         await message.reply(help_text)
     
     @client.on_message(filters.command("connect") & filters.private)
-    async def connect_command(client, message):
+    async def connect_command(client: Client, message: Message):
         """Comando para conectar conta do Telegram"""
         user_id = message.from_user.id
         if user_id in user_states:
@@ -385,19 +385,51 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                 except Exception as e:
                     logger.error(f"Erro ao desconectar cliente pendente: {e}")
             del user_states[user_id]
-        
-        await message.reply(
-            "Para conectar uma conta ao TeleShare, digite seu número de telefone no formato internacional:\n\n"
-            "**Exemplos:**\n"
-            "- 5511987654321 (Brasil)\n"
-            "- 14155552671 (EUA)\n"
-            "- 447911123456 (Reino Unido)\n\n"
-            "- Comece com o código do país (sem o +)\n"
-            "- Seguido do número completo (sem espaços, traços ou parênteses)\n\n"
-            "Dica: Para evitar bloqueios do Telegram, ao receber o código ou senha de 2FA, envie-os com o prefixo 'aa' (ex.: aa12345 para o código ou aa1234 para a senha de 2FA)."
-        )
-        
-        user_states[user_id] = {"state": "waiting_phone", "teleshare": teleshare}
+    
+        if len(message.command) < 2:
+            await message.reply(
+                "Para conectar uma conta ao TeleShare, digite seu número de telefone no formato internacional:\n\n"
+                "**Exemplos:**\n"
+                "- 5511987654321 (Brasil)\n"
+                "- 14155552671 (EUA)\n"
+                "- 447911123456 (Reino Unido)\n\n"
+                "- Comece com o código do país (sem o +)\n"
+                "- Seguido do número completo (sem espaços, traços ou parênteses)\n\n"
+                "Dica: Para evitar bloqueios do Telegram, ao receber o código ou senha de 2FA, envie-os com o prefixo 'aa' (ex.: aa12345 para o código ou aa1234 para a senha de 2FA)."
+            )
+            user_states[user_id] = {"state": "waiting_phone", "teleshare": teleshare}
+            return
+    
+        phone = message.command[1].replace("+", "").strip()
+        if not phone.isdigit():
+            await message.reply("O número de telefone deve conter apenas dígitos.")
+            return
+    
+        teleshare = client.teleshare
+        result = await teleshare.start_client(phone)
+    
+        if result is True:
+            await message.reply(f"Conta {phone} conectada com sucesso!")
+            if user_id in user_states:
+                del user_states[user_id]
+        elif result is None:
+            await message.reply(f"Erro ao conectar {phone}. Verifique o número e tente novamente.")
+            if user_id in user_states:
+                del user_states[user_id]
+        else:
+            # Cliente retornado para autenticação manual
+            await message.reply(
+                f"Um código foi enviado para {phone}. Digite o código recebido usando:\n"
+                f"/code {phone} aa<código>\n\n"
+                "Exemplo: /code 5511987654321 aa12345\n"
+                "Dica: Use o prefixo 'aa' antes do código para evitar bloqueios."
+            )
+            user_states[user_id] = {
+                "state": "waiting_code",
+                "phone": phone,
+                "client": result,
+                "teleshare": teleshare
+            }
     
     @client.on_message(filters.command("redirection") & filters.private)
     async def redirection_command(client, message):
