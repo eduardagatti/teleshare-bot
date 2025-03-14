@@ -45,15 +45,18 @@ async def main():
     
     # Inicializar a classe TeleShare para gerenciar clientes de usuários
     teleshare = TeleShare(API_ID, API_HASH)
-    teleshare.set_storage(storage)  # Vincular o storage ao teleshare
+    teleshare.set_storage(storage)
     
     # Vincular a instância de teleshare ao bot para acesso nos handlers
     bot.teleshare = teleshare
+    
+    bot_started = False  # Flag para rastrear se o bot foi iniciado
     
     try:
         # Iniciar o bot
         await bot.start()
         logger.info("Bot iniciado com sucesso")
+        bot_started = True
         
         # Configurar manipuladores de comandos
         await setup_command_handlers(bot, storage, teleshare)
@@ -64,9 +67,14 @@ async def main():
     except Exception as e:
         logger.error(f"Erro ao iniciar o bot: {e}")
     finally:
-        # Parar o bot e todos os clientes de usuários
-        await bot.stop()
-        await teleshare.stop_all_clients()  # Usar o método existente do TeleShare
+        # Parar o bot apenas se ele foi iniciado
+        if bot_started:
+            try:
+                await bot.stop()
+                logger.info("Bot parado com sucesso")
+            except Exception as e:
+                logger.error(f"Erro ao parar o bot: {e}")
+        await teleshare.stop_all_clients()
         logger.info("Bot finalizado")
 
 if __name__ == "__main__":
