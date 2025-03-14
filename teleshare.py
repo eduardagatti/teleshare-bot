@@ -38,18 +38,21 @@ class TeleShare:
         # Iniciar autenticação manual diretamente
         try:
             await client.connect()
-            # Verificar se há uma sessão válida antes de enviar o código
+            # Verificar se o cliente é um bot (não permitido)
             if await client.storage.is_bot():
                 logger.error(f"Sessão para {phone_number} é de um bot, não de um usuário")
                 await client.disconnect()
                 return None
-            elif await client.storage.phone_number() == phone_number:
+            # Tentar iniciar o cliente; se já autenticado, prossegue
+            try:
                 await client.start()
                 logger.info(f"Sessão existente carregada para {phone_number}")
                 await setup_message_handlers(client, self.storage)
                 self.clients[phone_number] = client
                 return True
-            else:
+            except Exception as e:
+                # Se não estiver autenticado, enviar código
+                logger.info(f"Sessão não autenticada para {phone_number}, enviando código")
                 sent_code = await client.send_code(phone_number)
                 logger.info(f"Código de autenticação enviado para {phone_number}")
                 self.clients[phone_number] = client
