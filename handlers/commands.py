@@ -5,6 +5,7 @@ from telethon.tl import functions
 from utils.filters import validate_phone_number
 from handlers.messages import setup_message_handlers
 from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
+from telethon.tl.types import MessageEntityCustomEmoji
 
 logger = logging.getLogger(__name__)
 
@@ -825,3 +826,25 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond(part)
         else:
             await event.respond(response)
+
+    @client.on(events.NewMessage(pattern='/test_premium'))
+    async def test_premium_command(event):
+        phone = None
+        for p in teleshare.clients.keys():
+            me = await teleshare.clients[p].get_me()
+            if me.id == event.sender_id:
+                phone = p
+                break
+        if not phone:
+            await event.respond("Conecte uma conta primeiro com /connect.")
+            return
+        user_client = teleshare.clients[phone]
+        await user_client.send_message(
+            event.chat_id,
+            "Teste com emoji premium 🔥",
+            formatting_entities=[
+                MessageEntityCustomEmoji(offset=19, length=2, document_id=5334725814040674667)
+            ],
+            parse_mode=None
+        )
+        await event.respond("Mensagem de teste enviada!")

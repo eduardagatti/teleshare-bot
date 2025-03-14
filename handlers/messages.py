@@ -21,7 +21,6 @@ redirected_messages = {}
 # Dicionário para rastrear mensagens de álbum pendentes
 albums_pending = defaultdict(list)
 
-
 # Função para verificar se mensagem contém recursos premium (foco em emojis customizados)
 def has_premium_features(message):
     """Verifica se a mensagem contém recursos premium, como emojis customizados."""
@@ -31,7 +30,6 @@ def has_premium_features(message):
                 logger.info(f"Emoji premium detectado: {entity}")
                 return True
     return False
-
 
 # Função para aplicar transformações ao texto
 async def apply_text_transformations(text, transformations):
@@ -62,7 +60,6 @@ async def apply_text_transformations(text, transformations):
         result = format_template.replace("[[Message.Text]]", result)
 
     return result
-
 
 # Função para adicionar marca d'água a uma imagem
 async def add_watermark_to_image(image_data, watermark_text):
@@ -107,7 +104,6 @@ async def add_watermark_to_image(image_data, watermark_text):
         output.seek(0)
         return output
 
-
 async def adjust_entities(original_text, transformed_text, entities):
     """Ajusta entidades para preservar formatação e emojis premium."""
     logger.info(f"===== INÍCIO DE ADJUST_ENTITIES =====")
@@ -124,13 +120,11 @@ async def adjust_entities(original_text, transformed_text, entities):
         logger.info(f"Entidade: tipo={type(entity).__name__}, offset={entity.offset}, length={entity.length}")
         
         if isinstance(entity, MessageEntityBold):
-            # Ajustar o negrito para o texto limpo (sem marcadores **)
             new_length = len(transformed_text) if entity.length > len(transformed_text) else entity.length
             new_entities.append(MessageEntityBold(offset=0, length=new_length))
             logger.info(f"  Entidade de negrito ajustada: offset=0, length={new_length}")
         
         elif isinstance(entity, MessageEntityCustomEmoji):
-            # Preservar o emoji premium no final do texto
             emoji_text = original_text[entity.offset:entity.offset + entity.length]
             new_offset = transformed_text.rfind(emoji_text)
             if new_offset == -1:
@@ -149,35 +143,22 @@ async def adjust_entities(original_text, transformed_text, entities):
     logger.info("===== FIM DE ADJUST_ENTITIES =====")
     return new_entities if new_entities else None
 
-
 def clean_formatting_markers(text):
     """Remove marcadores de formatação do texto mantendo o conteúdo."""
     if not text:
         return text
         
-    # Remove marcadores de formatação
     clean_text = text
-    
-    # Para negrito
     while "**" in clean_text:
-        clean_text = clean_text.replace("**", "", 2)  # Remove apenas 2 ocorrências por vez
-        
-    # Para itálico
+        clean_text = clean_text.replace("**", "", 2)
     while "__" in clean_text:
         clean_text = clean_text.replace("__", "", 2)
-        
-    # Para tachado
     while "~~" in clean_text:
         clean_text = clean_text.replace("~~", "", 2)
-        
-    # Para itálico alternativo
     while "*" in clean_text:
         clean_text = clean_text.replace("*", "", 2)
-        
-    # Para itálico alternativo 2
     while "_" in clean_text:
         clean_text = clean_text.replace("_", "", 2)
-        
     return clean_text
 
 async def debug_message_send(client, dest_id, text, entities):
@@ -205,7 +186,6 @@ async def debug_message_send(client, dest_id, text, entities):
         return sent_message
     except Exception as e:
         logger.error(f"DEBUG: Erro ao enviar mensagem: {e}")
-        # Tenta sem formatação como fallback
         logger.info(f"DEBUG: Tentando enviar sem formatação")
         sent_message = await client.send_message(
             int(dest_id),
@@ -215,10 +195,11 @@ async def debug_message_send(client, dest_id, text, entities):
         logger.info(f"DEBUG: Mensagem enviada sem formatação: {sent_message.id}")
         return sent_message
 
-
 # Configuração dos handlers de mensagens
 async def setup_message_handlers(client, storage):
     logger.info("Configurando manipuladores de mensagens para o cliente")
+    me = await client.get_me()
+    logger.info(f"Cliente autenticado como: {me.username or me.phone}, Premium: {me.premium}")
 
     @client.on(events.NewMessage)
     async def handle_new_message(event):
@@ -456,6 +437,9 @@ async def setup_message_handlers(client, storage):
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
                             )
                             logger.info(f"[SUCESSO] Mensagem enviada para {dest_id} com ID {sent_message.id}")
+                            # Adicionar log da mensagem enviada
+                            sent_msg = await client.get_messages(int(dest_id), ids=sent_message.id)
+                            logger.info(f"[DEBUG] Metadata da mensagem enviada: texto='{sent_msg.text}', entidades={sent_msg.entities}")
                             
                             if is_premium or entities:
                                 logger.info(f"Mensagem com formatação/emoji premium enviada para {dest_id} via {redir_id} - Texto: '{clean_text}'")
@@ -471,6 +455,9 @@ async def setup_message_handlers(client, storage):
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
                             )
                             logger.info(f"[SUCESSO_RETRY] Mensagem enviada sem formatação para {dest_id}. ID: {sent_message.id}")
+                            # Adicionar log da mensagem enviada no retry
+                            sent_msg = await client.get_messages(int(dest_id), ids=sent_message.id)
+                            logger.info(f"[DEBUG_RETRY] Metadata da mensagem enviada (sem formatação): texto='{sent_msg.text}', entidades={sent_msg.entities}")
                     # FIM DO TRECHO AJUSTADO PARA MENSAGENS DE TEXTO
 
                     elif message.media:
@@ -687,7 +674,6 @@ async def setup_message_handlers(client, storage):
                     del redirected_messages[chat_id][msg_id]
                     logger.info(f"[TRACKING] Removendo registro de msg_id {msg_id} do chat {chat_id}")
 
-
     @client.on(events.MessageEdited)
     async def handle_edited_message(event):
         logger.info(
@@ -825,7 +811,6 @@ async def setup_message_handlers(client, storage):
                                         album=True,
                                     )
                                     
-                                    # Log após reenvio bem-sucedido
                                     if isinstance(new_sent_messages, list):
                                         sent_ids = [msg.id for msg in new_sent_messages]
                                         logger.info(
@@ -839,7 +824,6 @@ async def setup_message_handlers(client, storage):
                                 except Exception as e:
                                     logger.error(f"[EDITADO_FALHA] Erro ao reenviar álbum editado: {e}")
                                     
-                                    # Tentativa alternativa sem formatação
                                     logger.info(f"[EDITADO_RETRY] Tentando reenviar álbum sem formatação")
                                     
                                     new_sent_messages = await client.send_file(
@@ -850,7 +834,6 @@ async def setup_message_handlers(client, storage):
                                         album=True,
                                     )
                                     
-                                    # Log após reenvio alternativo bem-sucedido
                                     if isinstance(new_sent_messages, list):
                                         sent_ids = [msg.id for msg in new_sent_messages]
                                         logger.info(
@@ -918,7 +901,6 @@ async def setup_message_handlers(client, storage):
                                         reply_to=None,
                                     )
                                     
-                                    # Log após envio bem-sucedido
                                     logger.info(
                                         f"[EDITADO_SUCESSO] Nova mensagem enviada para {dest_id}. ID: {new_sent_message.id}"
                                     )
@@ -934,7 +916,6 @@ async def setup_message_handlers(client, storage):
                                 except Exception as e:
                                     logger.error(f"[EDITADO_FALHA] Erro ao recriar mensagem com entidades: {e}")
                                     
-                                    # Tentativa alternativa sem formatação
                                     logger.info(f"[EDITADO_RETRY] Tentando enviar texto editado sem formatação")
                                     
                                     new_sent_message = await client.send_message(
@@ -944,7 +925,6 @@ async def setup_message_handlers(client, storage):
                                         reply_to=None,
                                     )
                                     
-                                    # Log após envio alternativo bem-sucedido
                                     logger.info(
                                         f"[EDITADO_SUCESSO_RETRY] Mensagem enviada sem formatação para {dest_id}. ID: {new_sent_message.id}"
                                     )
@@ -987,7 +967,6 @@ async def setup_message_handlers(client, storage):
                                     formatting_entities=adjusted_entities if adjusted_entities else None,
                                 )
                                 
-                                # Log após edição bem-sucedida
                                 logger.info(
                                     f"[EDITADO_SUCESSO] Mensagem {sent_msg_id} editada em {dest_id}"
                                 )
@@ -1066,7 +1045,6 @@ async def setup_message_handlers(client, storage):
                                             parse_mode=None,
                                         )
                                         
-                                        # Log após envio bem-sucedido
                                         logger.info(
                                             f"[EDITADO_SUCESSO] Imagem editada com marca d'água enviada para {dest_id}. ID: {new_sent_message.id}"
                                         )
@@ -1077,7 +1055,6 @@ async def setup_message_handlers(client, storage):
                                     except Exception as e:
                                         logger.error(f"[EDITADO_FALHA] Erro ao reenviar imagem editada com legenda: {e}")
                                         
-                                        # Tentativa alternativa sem formatação
                                         logger.info(f"[EDITADO_RETRY] Tentando reenviar imagem editada sem formatação")
                                         
                                         new_sent_message = await client.send_file(
@@ -1087,7 +1064,6 @@ async def setup_message_handlers(client, storage):
                                             parse_mode=None,
                                         )
                                         
-                                        # Log após envio alternativo bem-sucedido
                                         logger.info(
                                             f"[EDITADO_SUCESSO_RETRY] Imagem editada enviada sem formatação para {dest_id}. ID: {new_sent_message.id}"
                                         )
@@ -1098,7 +1074,6 @@ async def setup_message_handlers(client, storage):
                                 except Exception as e:
                                     logger.error(f"[EDITADO_FALHA_WATERMARK] Erro ao aplicar marca d'água em imagem editada: {e}")
                                     
-                                    # Tentativa de envio da mídia original
                                     logger.info(f"[EDITADO_RETRY] Tentando reenviar a mídia original editada")
                                     
                                     new_sent_message = await client.send_file(
@@ -1109,7 +1084,6 @@ async def setup_message_handlers(client, storage):
                                         parse_mode=None,
                                     )
                                     
-                                    # Log após envio bem-sucedido
                                     logger.info(
                                         f"[EDITADO_SUCESSO_RETRY] Mídia original editada enviada para {dest_id}. ID: {new_sent_message.id}"
                                     )
@@ -1124,14 +1098,12 @@ async def setup_message_handlers(client, storage):
                                         parse_mode=None,
                                     )
                                     
-                                    # Log após envio bem-sucedido
                                     logger.info(
                                         f"[EDITADO_SUCESSO] Mídia editada enviada para {dest_id}. ID: {new_sent_message.id}"
                                     )
                                 except Exception as e:
                                     logger.error(f"[EDITADO_FALHA] Erro ao reenviar mídia editada com legenda: {e}")
                                     
-                                    # Tentativa alternativa sem formatação
                                     logger.info(f"[EDITADO_RETRY] Tentando reenviar mídia editada sem formatação")
                                     
                                     new_sent_message = await client.send_file(
@@ -1141,7 +1113,6 @@ async def setup_message_handlers(client, storage):
                                         parse_mode=None,
                                     )
                                     
-                                    # Log após envio alternativo bem-sucedido
                                     logger.info(
                                         f"[EDITADO_SUCESSO_RETRY] Mídia editada enviada sem formatação para {dest_id}. ID: {new_sent_message.id}"
                                     )
