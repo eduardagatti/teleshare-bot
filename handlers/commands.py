@@ -937,3 +937,56 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                 del user_states[user_id]
 
     logger.info("Handlers de comandos configurados com sucesso")
+
+    # Função de teste para emoji premium
+    @client.on_message(filters.command("test_premium") & filters.private)
+    async def test_premium_command(client, message):
+        """Testa o envio de mensagens com recursos premium como emojis e formatações"""
+        phone = None
+        for p in teleshare.clients.keys():
+            me = await teleshare.clients[p].get_me()
+            if me.id == message.from_user.id:
+                phone = p
+                break
+    
+        if not phone:
+            await message.reply("Conecte uma conta primeiro com /connect.")
+            return
+    
+        user_client = teleshare.clients[phone]
+    
+        # Teste 1: Emoji premium simples
+        await user_client.send_message(
+            message.chat.id,
+            "Teste com emoji premium 🔥",
+            entities=[{
+                "type": "custom_emoji", 
+                "offset": 19, 
+                "length": 2, 
+                "custom_emoji_id": "5334725814040674667"
+            }]
+        )
+    
+        # Teste 2: Emoji premium com formatação de texto
+        await user_client.send_message(
+            message.chat.id,
+            "Teste com formatação **negrito** e emoji premium 🔥",
+            entities=[
+                {"type": "bold", "offset": 19, "length": 8},
+                {"type": "custom_emoji", "offset": 38, "length": 2, "custom_emoji_id": "5334725814040674667"}
+            ]
+        )
+    
+        # Teste 3: Múltiplos emojis premium com diferentes formatações
+        await user_client.send_message(
+            message.chat.id,
+            "Texto normal, *itálico* com emoji premium 🔥 e __sublinhado__ com outro emoji premium 🎮",
+            entities=[
+                {"type": "italic", "offset": 13, "length": 8},
+                {"type": "custom_emoji", "offset": 33, "length": 2, "custom_emoji_id": "5334725814040674667"},
+                {"type": "underline", "offset": 40, "length": 11},
+                {"type": "custom_emoji", "offset": 68, "length": 2, "custom_emoji_id": "5258939068445797192"}
+            ]
+        )
+    
+        await message.reply("Testes de mensagem com emojis premium e formatações enviados!")

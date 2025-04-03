@@ -73,122 +73,130 @@ async def setup_message_handlers(client: Client, storage):
 
                 # Preparar texto e entidades (suporte a emojis premium)
                 text = message.text or message.caption or ""
-                entities = message.entities or message.caption_entities or []
-                # Não precisamos converter para MessageEntityCustomEmoji; Pyrogram 2.0.106 já lida com emojis premium automaticamente
-                # Apenas usamos as entidades como estão
+                
+                # Obtém as entidades diretamente da mensagem
+                entities = None
+                if message.text and message.entities:
+                    entities = message.entities
+                elif message.caption and message.caption_entities:
+                    entities = message.caption_entities
 
                 # Aplicar transformações de texto, se configuradas
                 transformations = config.get("transformations", {})
-                if transformations.get("text"):
-                    text = apply_text_transformations(text, transformations["text"])
+                if transformations.get("text") and text:
+                    text = await apply_text_transformations(text, transformations["text"])
 
                 # Processar mídia (foto, vídeo, etc.) com transformações, se aplicável
                 media = None
                 media_type = None
                 temp_file = None
-                if message.photo:
-                    media_type = "photo"
-                    temp_file = await client.download_media(message.photo)
-                    if "watermark" in transformations:
-                        temp_file = apply_image_transformations(temp_file, transformations["watermark"])
-                    with open(temp_file, 'rb') as f:
-                        media = io.BytesIO(f.read())
-                    media.name = "photo.jpg"
-                elif message.video:
-                    media_type = "video"
-                    media = await client.download_media(message.video)
-                elif message.audio:
-                    media_type = "audio"
-                    media = await client.download_media(message.audio)
-                elif message.document:
-                    media_type = "document"
-                    media = await client.download_media(message.document)
-                elif message.sticker:
-                    media_type = "sticker"
-                    media = await client.download_media(message.sticker)
-                elif message.animation:
-                    media_type = "animation"
-                    media = await client.download_media(message.animation)
-                elif message.voice:
-                    media_type = "voice"
-                    media = await client.download_media(message.voice)
+                
+                try:
+                    if message.photo:
+                        media_type = "photo"
+                        temp_file = await client.download_media(message.photo)
+                        if "watermark" in transformations:
+                            temp_file = apply_image_transformations(temp_file, transformations["watermark"])
+                        with open(temp_file, 'rb') as f:
+                            media = io.BytesIO(f.read())
+                        media.name = "photo.jpg"
+                    elif message.video:
+                        media_type = "video"
+                        media = await client.download_media(message.video)
+                    elif message.audio:
+                        media_type = "audio"
+                        media = await client.download_media(message.audio)
+                    elif message.document:
+                        media_type = "document"
+                        media = await client.download_media(message.document)
+                    elif message.sticker:
+                        media_type = "sticker"
+                        media = await client.download_media(message.sticker)
+                    elif message.animation:
+                        media_type = "animation"
+                        media = await client.download_media(message.animation)
+                    elif message.voice:
+                        media_type = "voice"
+                        media = await client.download_media(message.voice)
 
-                # Enviar mensagem para todos os destinos configurados
-                for dest_id in config["destinations"]:
-                    try:
-                        if media:
-                            if media_type == "photo":
-                                await client.send_photo(
+                    # Enviar mensagem para todos os destinos configurados
+                    for dest_id in config["destinations"]:
+                        try:
+                            if media:
+                                if media_type == "photo":
+                                    await client.send_photo(
+                                        chat_id=dest_id,
+                                        photo=media,
+                                        caption=text if text else None,
+                                        caption_entities=entities if text and entities else None,
+                                        disable_notification=True
+                                    )
+                                elif media_type == "video":
+                                    await client.send_video(
+                                        chat_id=dest_id,
+                                        video=media,
+                                        caption=text if text else None,
+                                        caption_entities=entities if text and entities else None,
+                                        disable_notification=True
+                                    )
+                                elif media_type == "audio":
+                                    await client.send_audio(
+                                        chat_id=dest_id,
+                                        audio=media,
+                                        caption=text if text else None,
+                                        caption_entities=entities if text and entities else None,
+                                        disable_notification=True
+                                    )
+                                elif media_type == "document":
+                                    await client.send_document(
+                                        chat_id=dest_id,
+                                        document=media,
+                                        caption=text if text else None,
+                                        caption_entities=entities if text and entities else None,
+                                        disable_notification=True
+                                    )
+                                elif media_type == "sticker":
+                                    await client.send_sticker(
+                                        chat_id=dest_id,
+                                        sticker=media,
+                                        disable_notification=True
+                                    )
+                                elif media_type == "animation":
+                                    await client.send_animation(
+                                        chat_id=dest_id,
+                                        animation=media,
+                                        caption=text if text else None,
+                                        caption_entities=entities if text and entities else None,
+                                        disable_notification=True
+                                    )
+                                elif media_type == "voice":
+                                    await client.send_voice(
+                                        chat_id=dest_id,
+                                        voice=media,
+                                        caption=text if text else None,
+                                        caption_entities=entities if text and entities else None,
+                                        disable_notification=True
+                                    )
+                            elif text:
+                                await client.send_message(
                                     chat_id=dest_id,
-                                    photo=media,
-                                    caption=text if text else None,
-                                    entities=entities if text else None,
+                                    text=text,
+                                    entities=entities,
+                                    disable_web_page_preview=True,
                                     disable_notification=True
                                 )
-                            elif media_type == "video":
-                                await client.send_video(
-                                    chat_id=dest_id,
-                                    video=media,
-                                    caption=text if text else None,
-                                    entities=entities if text else None,
-                                    disable_notification=True
-                                )
-                            elif media_type == "audio":
-                                await client.send_audio(
-                                    chat_id=dest_id,
-                                    audio=media,
-                                    caption=text if text else None,
-                                    entities=entities if text else None,
-                                    disable_notification=True
-                                )
-                            elif media_type == "document":
-                                await client.send_document(
-                                    chat_id=dest_id,
-                                    document=media,
-                                    caption=text if text else None,
-                                    entities=entities if text else None,
-                                    disable_notification=True
-                                )
-                            elif media_type == "sticker":
-                                await client.send_sticker(
-                                    chat_id=dest_id,
-                                    sticker=media,
-                                    disable_notification=True
-                                )
-                            elif media_type == "animation":
-                                await client.send_animation(
-                                    chat_id=dest_id,
-                                    animation=media,
-                                    caption=text if text else None,
-                                    entities=entities if text else None,
-                                    disable_notification=True
-                                )
-                            elif media_type == "voice":
-                                await client.send_voice(
-                                    chat_id=dest_id,
-                                    voice=media,
-                                    caption=text if text else None,
-                                    entities=entities if text else None,
-                                    disable_notification=True
-                                )
-                        elif text:
-                            await client.send_message(
-                                chat_id=dest_id,
-                                text=text,
-                                entities=entities,
-                                disable_web_page_preview=True,
-                                disable_notification=True
-                            )
-                        logger.info(f"Mensagem redirecionada de {chat_id_str} para {dest_id} em '{redirection_id}'")
-                    except Exception as e:
-                        logger.error(f"Erro ao redirecionar para {dest_id} em '{redirection_id}': {e}")
-                    finally:
-                        if media and hasattr(media, "close"):
-                            media.close()
-                        if temp_file and os.path.exists(temp_file):
-                            try:
-                                os.remove(temp_file)
-                            except Exception as e:
-                                logger.error(f"Erro ao remover arquivo temporário {temp_file}: {e}")
+                            logger.info(f"Mensagem redirecionada de {chat_id_str} para {dest_id} em '{redirection_id}'")
+                        except Exception as e:
+                            logger.error(f"Erro ao redirecionar para {dest_id} em '{redirection_id}': {e}")
+
+                finally:
+                    # Limpar recursos
+                    if media and hasattr(media, "close"):
+                        media.close()
+                    if temp_file and os.path.exists(temp_file):
+                        try:
+                            os.remove(temp_file)
+                        except Exception as e:
+                            logger.error(f"Erro ao remover arquivo temporário {temp_file}: {e}")
         except Exception as e:
-            logger.error(f"Erro geral ao processar mensagem de {chat_id_str}: {e}")
+            logger.error(f"Erro geral ao processar mensagem: {e}")
