@@ -149,12 +149,13 @@ async def setup_command_handlers(client: Client, storage, teleshare):
                         await state["client"].stop()
                     del user_states[user_id]
                     return
-                
+        
                 password = text.strip()
                 if password.lower().startswith("aa"):
                     password = password[2:]
-                
-                await state["client"].sign_in(password=password)
+        
+                # Usar check_password em vez de sign_in para 2FA
+                await state["client"].check_password(password)
                 await setup_message_handlers(state["client"], storage)
                 state["teleshare"].clients[state["phone"]] = state["client"]
                 await message.reply(f"Conexão bem-sucedida para {state['phone']} com 2FA!")
