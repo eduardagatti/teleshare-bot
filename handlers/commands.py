@@ -208,6 +208,13 @@ async def setup_command_handlers(client, storage, teleshare):
                         f"Fontes: {', '.join(corrected_sources)}\n"
                         f"Destinos: {', '.join(corrected_destinations)}"
                     )
+                    # Reconfigurar os handlers de mensagens após adicionar o redirecionamento
+                    client = teleshare.clients.get(state["phone"])
+                    if client:
+                        logger.info(f"Reconfigurando handlers de mensagens para {state['phone']} após adicionar redirecionamento '{state['redirection_id']}'")
+                        await setup_message_handlers(client, storage)
+                    else:
+                        logger.error(f"Cliente {state['phone']} não encontrado para reconfiguração")
                 else:
                     await event.respond(f"Erro ao adicionar redirecionamento '{state['redirection_id']}'")
                 

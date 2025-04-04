@@ -28,7 +28,7 @@ async def setup_message_handlers(client, storage):
     
     if not all_source_ids:
         logger.warning(f"Nenhum chat de origem configurado para o cliente {phone}")
-        return
+        return None  # Retorna None pra indicar que não foi configurado
     
     logger.info(f"Chats de origem monitorados para {phone}: {all_source_ids}")
     
@@ -61,3 +61,4 @@ async def setup_message_handlers(client, storage):
                     logger.error(f"Erro ao redirecionar para {dest_id} em '{redirection_id}': {e}")
     
     logger.info(f"Manipuladores de mensagens configurados com sucesso para {phone}")
+    return handle_new_message  # Retorna o handler pra reuso

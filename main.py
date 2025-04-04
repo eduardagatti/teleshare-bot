@@ -88,10 +88,10 @@ async def main():
         await setup_command_handlers(bot, storage, teleshare)
         logger.info("Handlers de comandos configurados")
         
-        # Configurar manipuladores de mensagens para o cliente do usuário
-        logger.info("Configurando handlers de mensagens para clientes do TeleShare...")
+        # Configurar manipuladores de mensagens iniciais
+        logger.info("Configurando handlers de mensagens iniciais para clientes do TeleShare...")
         for phone, client in teleshare.clients.items():
-            logger.info(f"Configurando mensagens para o cliente {phone}")
+            logger.info(f"Configurando mensagens iniciais para o cliente {phone}")
             await setup_message_handlers(client, storage)
         
         # Log pra confirmar que o bot está rodando
