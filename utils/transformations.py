@@ -1,11 +1,7 @@
-# utils/transformations.py
 import re
 from PIL import Image, ImageDraw, ImageFont
 from io import BytesIO
 import os
-import logging
-
-logger = logging.getLogger(__name__)
 
 async def apply_text_transformations(text, transformations):
     """Aplica transformações ao texto da mensagem"""
@@ -25,7 +21,7 @@ async def apply_text_transformations(text, transformations):
             try:
                 result = re.sub(pattern, repl, result)
             except Exception as e:
-                logger.error(f"Erro em regex {pattern}: {e}")
+                print(f"Erro em regex {pattern}: {e}")
     
     # Formato personalizado (adicionar prefixo/sufixo)
     if "format" in transformations:
@@ -35,25 +31,24 @@ async def apply_text_transformations(text, transformations):
     
     return result
 
-def apply_image_transformations(image_path, watermark_text):
-    """Aplica uma marca d'água a uma imagem e retorna o caminho do arquivo modificado"""
-    if not watermark_text:
-        return image_path
-    
+async def add_watermark_to_image(image_data, watermark_text):
+    """Adiciona marca d'água a uma imagem"""
     try:
-        # Abrir a imagem a partir do caminho
-        image = Image.open(image_path)
+        image = Image.open(BytesIO(image_data))
         
         # Criar objeto de desenho
         draw = ImageDraw.Draw(image)
         
         # Definir fonte (usando uma fonte padrão)
         try:
+            # Tenta usar Arial, comum em sistemas Windows
             font = ImageFont.truetype("arial.ttf", 36)
         except IOError:
             try:
+                # Tenta usar uma fonte comum em sistemas Linux
                 font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 36)
             except IOError:
+                # Fallback para fonte padrão
                 font = ImageFont.load_default()
         
         # Calcular dimensões
@@ -75,11 +70,18 @@ def apply_image_transformations(image_path, watermark_text):
         draw.text((x+2, y+2), watermark_text, font=font, fill=(0, 0, 0, 128))
         draw.text((x, y), watermark_text, font=font, fill=(255, 255, 255, 200))
         
-        # Salvar a imagem modificada no mesmo caminho
-        image.save(image_path, format='JPEG')
+        # Converter para BytesIO e dar um nome ao arquivo
+        output = BytesIO()
+        image.save(output, format='JPEG')
+        output.name = 'photo.jpg'  # Importante: dar um nome ao arquivo
+        output.seek(0)
         
-        return image_path
-    
+        # Retornar o objeto BytesIO, não os bytes brutos
+        return output
     except Exception as e:
-        logger.error(f"Erro ao adicionar marca d'água: {e}")
-        return image_path
+        print(f"Erro ao adicionar marca d'água: {e}")
+        # Criar um BytesIO dos dados originais em caso de erro
+        output = BytesIO(image_data)
+        output.name = 'photo.jpg'
+        output.seek(0)
+        return output

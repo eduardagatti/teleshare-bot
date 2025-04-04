@@ -1,75 +1,81 @@
-# teleshare.py
 import logging
+import asyncio
 import os
 from telethon import TelegramClient
+from utils.storage import Storage
 from handlers.messages import setup_message_handlers
+from handlers.commands import setup_command_handlers
 
 logger = logging.getLogger(__name__)
 
 class TeleShare:
-    def __init__(self, api_id, api_hash):
-        """Inicializa a classe TeleShare com API ID e Hash"""
+    def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir):
         self.api_id = api_id
         self.api_hash = api_hash
-        self.clients = {}
-        self.session_dir = "sessions"
-        
-        # Criar diretório de sessões, se não existir
-        if not os.path.exists(self.session_dir):
-            os.makedirs(self.session_dir)
+        self.sessions_dir = sessions_dir
+        self.storage = Storage(redirections_file, users_file)
+        self.clients = {}  # Dicionário para armazenar clientes ativos
     
     async def start_client(self, phone_number):
-        """Inicia ou autentica um cliente para um número de telefone"""
-        # Se o cliente já está ativo, retorna ele
-        if phone_number in self.clients:
-            logger.info(f"Cliente para {phone_number} já está ativo")
-            return self.clients[phone_number]
-        
-        # Criar novo cliente
-        client = TelegramClient(
-            os.path.join(self.session_dir, phone_number),
-            self.api_id,
-            self.api_hash,
-            device_model="TeleShare Bot",
-            system_version="1.0",
-            app_version="1.0"
-        )
-        client.teleshare = self
-        
-        # Verifica se o cliente já está autenticado
+        """Inicia um cliente para um número de telefone específico"""
         try:
-            await client.connect()
-            
-            # Verifica se já está autenticado
-            if await client.is_user_authorized():
-                logger.info(f"Sessão existente carregada para {phone_number}")
-                await setup_message_handlers(client, self.storage)
-                self.clients[phone_number] = client
+            # Evita duplicação
+            if phone_number in self.clients:
+                logger.info(f"Cliente para {phone_number} já está ativo.")
                 return True
             
-            # Se não estiver autenticado, iniciar processo de login
-            logger.info(f"Sessão não autenticada para {phone_number}, enviando código")
-            sent_code = await client.send_code_request(phone_number)
-            logger.info(f"Código de autenticação enviado para {phone_number}")
-            self.clients[phone_number] = client
-            return client  # Retorna o cliente para autenticação manual
+            # Cria o nome de sessão baseado no número de telefone
+            session_file = os.path.join(self.sessions_dir, f"{phone_number}")
             
+            # Cria e inicia o cliente
+            client = TelegramClient(session_file, self.api_id, self.api_hash)
+            await client.connect()
+            if not await client.is_user_authorized():
+                # Solicita código de login (será tratado pelo bot)
+                await client.send_code_request(phone_number)
+                return client  # Retorna o cliente para o bot lidar com o código
+            else:
+                await client.start()
+            
+            # Configura manipuladores
+            await setup_message_handlers(client, self.storage)
+            # Não configuramos comandos aqui, pois eles são do bot
+            
+            # Armazena o cliente
+            self.clients[phone_number] = client
+            
+            logger.info(f"Cliente iniciado para {phone_number}")
+            return True
         except Exception as e:
             logger.error(f"Erro ao iniciar cliente para {phone_number}: {e}")
-            await client.disconnect()
-            return None
+            return False
     
-    def set_storage(self, storage):
-        """Define a instância de Storage para uso nos handlers"""
-        self.storage = storage
+    async def stop_client(self, phone_number):
+        """Para um cliente específico"""
+        if phone_number in self.clients:
+            await self.clients[phone_number].disconnect()
+            del self.clients[phone_number]
+            logger.info(f"Cliente parado para {phone_number}")
+            return True
+        return False
     
-    async def stop_all_clients(self):
-        """Para todos os clientes ativos"""
-        for phone, client in list(self.clients.items()):
-            try:
-                await client.disconnect()
-                logger.info(f"Cliente {phone} desconectado")
-            except Exception as e:
-                logger.error(f"Erro ao desconectar cliente {phone}: {e}")
-            finally:
-                self.clients.pop(phone, None)
+    async def start_all_clients(self):
+        """Inicia todos os clientes configurados"""
+        phone_numbers = self.storage.redirections.keys()
+        
+        for phone in phone_numbers:
+            if phone not in self.clients:
+                result = await self.start_client(phone)
+                if result is not True and result is not False:  # Retornou um client pendente
+                    logger.info(f"Cliente {phone} aguardando código de autenticação.")
+    
+    async def run(self):
+        """Executa o TeleShare"""
+        await self.start_all_clients()
+        
+        try:
+            while True:
+                await asyncio.sleep(1)
+        except KeyboardInterrupt:
+            logger.info("Desligando TeleShare...")
+            await self.stop_all_clients()
