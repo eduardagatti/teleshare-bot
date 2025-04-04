@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from telethon import TelegramClient
 from utils.storage import Storage
 from handlers.commands import setup_command_handlers
-from handlers.messages import setup_message_handlers  # Adicionado pra configurar mensagens no bot
+from handlers.messages import setup_message_handlers
 from teleshare import TeleShare
 
 # Configuração de logging
@@ -28,7 +28,7 @@ def signal_handler(sig, frame):
 
 async def main():
     """Função principal para iniciar o TeleShare"""
-    logger.info("Iniciando o TeleShare...")  # Log inicial
+    logger.info("Iniciando o TeleShare...")
     
     # Registrar handlers de sinais
     signal.signal(signal.SIGINT, signal_handler)
@@ -45,7 +45,7 @@ async def main():
         logger.error("Variáveis de ambiente API_ID, API_HASH ou BOT_TOKEN não definidas no arquivo .env")
         return
     
-    logger.info("Variáveis de ambiente carregadas com sucesso")  # Log pra confirmar
+    logger.info("Variáveis de ambiente carregadas com sucesso")
     
     # Inicializar armazenamento
     data_dir = "data"
@@ -57,7 +57,7 @@ async def main():
     users_file = os.path.join(data_dir, "users.json")
     
     storage = Storage(redirections_file, users_file)
-    logger.info("Armazenamento inicializado")  # Log pra verificar storage
+    logger.info("Armazenamento inicializado")
     
     # Criar o cliente do bot
     bot = TelegramClient(
@@ -72,9 +72,9 @@ async def main():
     
     # Vincular a instância de teleshare ao bot para acesso nos handlers
     bot.teleshare = teleshare
-    logger.info("TeleShare vinculado ao bot")  # Log pra confirmar vinculação
+    logger.info("TeleShare vinculado ao bot")
     
-    bot_started = False  # Flag para rastrear se o bot foi iniciado
+    bot_started = False
     
     try:
         # Iniciar o bot
@@ -88,10 +88,11 @@ async def main():
         await setup_command_handlers(bot, storage, teleshare)
         logger.info("Handlers de comandos configurados")
         
-        # Configurar manipuladores de mensagens diretamente no bot
-        logger.info("Configurando handlers de mensagens no bot...")
-        await setup_message_handlers(bot, storage)
-        logger.info("Handlers de mensagens configurados no bot")
+        # Configurar manipuladores de mensagens para o cliente do usuário
+        logger.info("Configurando handlers de mensagens para clientes do TeleShare...")
+        for phone, client in teleshare.clients.items():
+            logger.info(f"Configurando mensagens para o cliente {phone}")
+            await setup_message_handlers(client, storage)
         
         # Log pra confirmar que o bot está rodando
         me = await bot.get_me()
@@ -105,7 +106,6 @@ async def main():
     except Exception as e:
         logger.error(f"Erro ao iniciar ou rodar o bot: {e}")
     finally:
-        # Parar o bot apenas se ele foi iniciado
         if bot_started:
             try:
                 logger.info("Desconectando o bot...")
@@ -119,5 +119,5 @@ async def main():
 
 if __name__ == "__main__":
     logger.info("Iniciando o programa principal...")
-    asyncio.run(main())  # Substituído por asyncio.run pra evitar DeprecationWarning
+    asyncio.run(main())
     logger.info("Programa principal encerrado")

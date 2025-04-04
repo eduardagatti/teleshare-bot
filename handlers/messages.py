@@ -8,18 +8,29 @@ async def setup_message_handlers(client, storage):
     """Configura os manipuladores de mensagens para redirecionamento"""
     logger.info("Iniciando configuração dos handlers de mensagens")
     
-    # Usar o bot diretamente
-    phone = "bot"
-    all_source_ids = set()
-    for phone_key in storage.get_all_redirections():
-        for redir_id, config in storage.get_redirections(phone_key).items():
-            all_source_ids.update([int(chat_id) for chat_id in config.get("sources", [])])
+    # Obter número de telefone associado ao cliente
+    phone = None
+    for p, c in client.teleshare.clients.items():
+        if c == client:
+            phone = p
+            break
     
-    if not all_source_ids:
-        logger.warning("Nenhum chat de origem configurado")
+    if not phone:
+        logger.error("Cliente não associado a nenhum número de telefone")
         return
     
-    logger.info(f"Chats de origem monitorados: {all_source_ids}")
+    logger.info(f"Configurando handlers para o cliente {phone}")
+    
+    # Obter todos os chats de origem para este cliente
+    all_source_ids = set()
+    for redir_id, config in storage.get_redirections(phone).items():
+        all_source_ids.update([int(chat_id) for chat_id in config.get("sources", [])])
+    
+    if not all_source_ids:
+        logger.warning(f"Nenhum chat de origem configurado para o cliente {phone}")
+        return
+    
+    logger.info(f"Chats de origem monitorados para {phone}: {all_source_ids}")
     
     @client.on(events.NewMessage)
     async def handle_new_message(event):
@@ -34,20 +45,19 @@ async def setup_message_handlers(client, storage):
             logger.info(f"Chat {chat_id} não está em {all_source_ids}, ignorando")
             return
         
-        for phone_key in storage.get_all_redirections():
-            redirections = storage.get_redirections(phone_key)
-            for redirection_id, config in redirections.items():
-                if not config.get("active", True) or chat_id_str not in config["sources"]:
-                    continue
-                
-                text = event.message.text or event.message.caption or ""
-                for dest_id in config["destinations"]:
-                    dest_id_int = int(dest_id)
-                    try:
-                        if text:
-                            await client.send_message(dest_id_int, text, silent=True)
-                            logger.info(f"Mensagem redirecionada de {chat_id_str} para {dest_id} em '{redirection_id}'")
-                    except Exception as e:
-                        logger.error(f"Erro ao redirecionar para {dest_id} em '{redirection_id}': {e}")
+        redirections = storage.get_redirections(phone)
+        for redirection_id, config in redirections.items():
+            if not config.get("active", True) or chat_id_str not in config["sources"]:
+                continue
+            
+            text = event.message.text or event.message.caption or ""
+            for dest_id in config["destinations"]:
+                dest_id_int = int(dest_id)
+                try:
+                    if text:
+                        await client.send_message(dest_id_int, text, silent=True)
+                        logger.info(f"Mensagem redirecionada de {chat_id_str} para {dest_id} em '{redirection_id}'")
+                except Exception as e:
+                    logger.error(f"Erro ao redirecionar para {dest_id} em '{redirection_id}': {e}")
     
-    logger.info("Manipuladores de mensagens configurados com sucesso")
+    logger.info(f"Manipuladores de mensagens configurados com sucesso para {phone}")
