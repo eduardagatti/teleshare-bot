@@ -1,7 +1,7 @@
 # teleshare.py
 import logging
 import os
-from pyrogram import Client
+from telethon import TelegramClient
 from handlers.messages import setup_message_handlers
 
 logger = logging.getLogger(__name__)
@@ -25,38 +25,35 @@ class TeleShare:
             logger.info(f"Cliente para {phone_number} já está ativo")
             return self.clients[phone_number]
         
-        # Criar novo cliente sem iniciar automaticamente
-        client = Client(
-            name=phone_number,
-            api_id=self.api_id,
-            api_hash=self.api_hash,
-            workdir=self.session_dir,
-            in_memory=True  # Usar memória para evitar problemas com arquivos no Heroku
+        # Criar novo cliente
+        client = TelegramClient(
+            os.path.join(self.session_dir, phone_number),
+            self.api_id,
+            self.api_hash,
+            device_model="TeleShare Bot",
+            system_version="1.0",
+            app_version="1.0"
         )
         client.teleshare = self
         
-        # Iniciar autenticação manual diretamente
+        # Verifica se o cliente já está autenticado
         try:
             await client.connect()
-            # Verificar se o cliente é um bot (não permitido)
-            if await client.storage.is_bot():
-                logger.error(f"Sessão para {phone_number} é de um bot, não de um usuário")
-                await client.disconnect()
-                return None
-            # Tentar iniciar o cliente; se já autenticado, prossegue
-            try:
-                await client.start()
+            
+            # Verifica se já está autenticado
+            if await client.is_user_authorized():
                 logger.info(f"Sessão existente carregada para {phone_number}")
                 await setup_message_handlers(client, self.storage)
                 self.clients[phone_number] = client
                 return True
-            except Exception as e:
-                # Se não estiver autenticado, enviar código
-                logger.info(f"Sessão não autenticada para {phone_number}, enviando código")
-                sent_code = await client.send_code(phone_number)
-                logger.info(f"Código de autenticação enviado para {phone_number}")
-                self.clients[phone_number] = client
-                return client  # Retorna o cliente para autenticação manual
+            
+            # Se não estiver autenticado, iniciar processo de login
+            logger.info(f"Sessão não autenticada para {phone_number}, enviando código")
+            sent_code = await client.send_code_request(phone_number)
+            logger.info(f"Código de autenticação enviado para {phone_number}")
+            self.clients[phone_number] = client
+            return client  # Retorna o cliente para autenticação manual
+            
         except Exception as e:
             logger.error(f"Erro ao iniciar cliente para {phone_number}: {e}")
             await client.disconnect()
@@ -70,7 +67,7 @@ class TeleShare:
         """Para todos os clientes ativos"""
         for phone, client in list(self.clients.items()):
             try:
-                await client.stop()
+                await client.disconnect()
                 logger.info(f"Cliente {phone} desconectado")
             except Exception as e:
                 logger.error(f"Erro ao desconectar cliente {phone}: {e}")

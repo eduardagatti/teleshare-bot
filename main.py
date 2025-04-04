@@ -2,8 +2,9 @@
 import asyncio
 import logging
 import os
+import signal
 from dotenv import load_dotenv
-from pyrogram import Client, idle
+from telethon import TelegramClient
 from utils.storage import Storage
 from handlers.commands import setup_command_handlers
 from teleshare import TeleShare
@@ -19,8 +20,18 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Manipulador para sinais (SIGTERM, etc.)
+def signal_handler(sig, frame):
+    logger.info(f"Stop signal received ({signal.Signals(sig).name}). Exiting...")
+    # O asyncio.get_event_loop().stop() será chamado no finally do main()
+    raise KeyboardInterrupt()
+
 async def main():
     """Função principal para iniciar o TeleShare"""
+    # Registrar handlers de sinais
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+    
     # Carregar variáveis de ambiente do arquivo .env
     load_dotenv()
     
@@ -33,14 +44,21 @@ async def main():
         return
     
     # Inicializar armazenamento
-    storage = Storage("redirections.json", "users.json")
+    data_dir = "data"
+    sessions_dir = "sessions"
+    os.makedirs(data_dir, exist_ok=True)
+    os.makedirs(sessions_dir, exist_ok=True)
+    
+    redirections_file = os.path.join(data_dir, "redirections.json")
+    users_file = os.path.join(data_dir, "users.json")
+    
+    storage = Storage(redirections_file, users_file)
     
     # Criar o cliente do bot
-    bot = Client(
-        "teleshare_bot",
-        api_id=API_ID,
-        api_hash=API_HASH,
-        bot_token=BOT_TOKEN
+    bot = TelegramClient(
+        os.path.join(sessions_dir, "bot"),
+        API_ID,
+        API_HASH
     )
     
     # Inicializar a classe TeleShare para gerenciar clientes de usuários
@@ -54,7 +72,7 @@ async def main():
     
     try:
         # Iniciar o bot
-        await bot.start()
+        await bot.start(bot_token=BOT_TOKEN)
         logger.info("Bot iniciado com sucesso")
         bot_started = True
         
@@ -62,7 +80,7 @@ async def main():
         await setup_command_handlers(bot, storage, teleshare)
         
         # Manter o bot rodando
-        await idle()
+        await bot.run_until_disconnected()
         
     except Exception as e:
         logger.error(f"Erro ao iniciar o bot: {e}")
@@ -70,7 +88,7 @@ async def main():
         # Parar o bot apenas se ele foi iniciado
         if bot_started:
             try:
-                await bot.stop()
+                await bot.disconnect()
                 logger.info("Bot parado com sucesso")
             except Exception as e:
                 logger.error(f"Erro ao parar o bot: {e}")
@@ -78,4 +96,11 @@ async def main():
         logger.info("Bot finalizado")
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    loop = asyncio.get_event_loop()
+    try:
+        loop.run_until_complete(main())
+    except (KeyboardInterrupt, SystemExit):
+        # Interrupção pelo usuário ou sistema
+        pass
+    finally:
+        loop.close()
