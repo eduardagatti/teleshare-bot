@@ -363,6 +363,7 @@ async def setup_command_handlers(client, storage, teleshare):
             "Bem-vindo ao TeleShare! 📱\n\n"
             "Este bot permite configurar redirecionamentos automáticos de mensagens entre chats.\n\n"
             "Use /help para ver a lista de comandos disponíveis."
+            "⚠️ **Aviso**: Este bot não suporta mensagens com recursos do Telegram Premium (ex.: emojis animados, efeitos premium, etc.).\n"
         )
     
     @client.on(events.NewMessage(pattern='/help'))
