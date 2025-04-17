@@ -173,51 +173,51 @@ class SessionStorage:
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
-            
-            # Convertemos o dicionário para JSON
+        
+            # Convertemos o dicionário para JSON (certifique-se de que é uma string)
             json_data = json.dumps(redirections, ensure_ascii=False)
-            
+        
             # Verificar se já existe um registro
             cursor.execute("SELECT 1 FROM redirections_backup LIMIT 1")
             if cursor.fetchone():
                 # Atualizar registro existente
-                cursor.execute("UPDATE redirections_backup SET data = %s, updated_at = CURRENT_TIMESTAMP WHERE id = 1", 
+                cursor.execute("UPDATE redirections_backup SET data = %s::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = 1", 
                               (json_data,))
             else:
                 # Criar novo registro
-                cursor.execute("INSERT INTO redirections_backup (id, data) VALUES (1, %s)", (json_data,))
-            
+                cursor.execute("INSERT INTO redirections_backup (id, data) VALUES (1, %s::jsonb)", (json_data,))
+        
             conn.commit()
             conn.close()
-            
+        
             logger.info(f"Backup de redirecionamentos criado com sucesso no PostgreSQL")
             return True
         except Exception as e:
             logger.error(f"Erro ao criar backup de redirecionamentos: {e}")
             return False
-    
+
     def restore_redirections(self):
         """Restaura redirecionamentos do PostgreSQL"""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
-            
+        
             cursor.execute("SELECT data FROM redirections_backup WHERE id = 1")
             result = cursor.fetchone()
             conn.close()
-            
+        
             if result:
-                redirections = json.loads(result[0])
+                # Garantir que estamos trabalhando com uma string
+                if isinstance(result[0], dict):
+                    redirections = result[0]
+                else:
+                    redirections = json.loads(result[0])
+                
                 logger.info(f"Redirecionamentos restaurados do PostgreSQL: {list(redirections.keys())}")
                 return redirections
-            
+        
             logger.info(f"Nenhum backup de redirecionamentos encontrado no PostgreSQL")
             return None
         except Exception as e:
             logger.error(f"Erro ao restaurar redirecionamentos do PostgreSQL: {e}")
             return None
-    
-    def restore_from_backup(self):
-        """Função mantida por compatibilidade - não usada com PostgreSQL"""
-        logger.info("Usando PostgreSQL para persistência, sem necessidade de restauração de arquivo")
-        return True

@@ -20,7 +20,7 @@ class TeleShare:
         self.clients = {}  # Dicionário para armazenar clientes ativos
         self.bot_client = bot_client  # Cliente do bot para notificações
         self.pending_clients = {}  # Para armazenar clientes pendentes de autenticação
-    
+        
         # Inicializar armazenamento de sessões com DATABASE_URL
         self.session_storage = SessionStorage(database_url)
     
@@ -61,6 +61,7 @@ class TeleShare:
                 # Salvar a sessão atualizada
                 session_string = client.session.save()
                 self.session_storage.save_session(phone_number, session_string)
+                logger.info(f"Sessão salva para {phone_number} após reconexão")
                 
                 # Configura manipuladores
                 await setup_message_handlers(client, self.storage)
@@ -139,15 +140,15 @@ class TeleShare:
         """Executa o TeleShare"""
         try:
             await self.start_all_clients()
-        
+            
             try:
                 last_save_time = 0
                 save_interval = 300  # Salvar a cada 5 minutos
-            
+                
                 while True:
                     current_time = int(time.time())
                     should_save = current_time - last_save_time >= save_interval
-                
+                    
                     for phone, client in list(self.clients.items()):
                         try:
                             if not client.is_connected():
@@ -177,7 +178,7 @@ class TeleShare:
                             else:
                                 # Enviar um ping leve para manter a conexão ativa
                                 await client(functions.updates.GetStateRequest())
-                            
+                                
                                 # Salvar sessão periodicamente
                                 if should_save:
                                     session_string = client.session.save()
@@ -185,10 +186,10 @@ class TeleShare:
                                     logger.debug(f"Salvo backup periódico da sessão para {phone}")
                         except Exception as e:
                             logger.error(f"Erro ao verificar/reconectar cliente {phone}: {e}")
-                
+                    
                     if should_save:
                         last_save_time = current_time
-                
+                    
                     await asyncio.sleep(60)  # Verifica a cada 60 segundos
             except KeyboardInterrupt:
                 logger.info("Desligando TeleShare...")
