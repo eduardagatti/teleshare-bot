@@ -95,6 +95,20 @@ class TeleShare:
             return True
         return False
     
+    async def start_all_clients(self):
+        """Inicia todos os clientes configurados"""
+        phone_numbers = list(self.storage.get_all_redirections().keys())
+        max_concurrent = 10  # Limite de clientes simultâneos
+        for phone in phone_numbers:
+            if len(self.clients) >= max_concurrent:
+                logger.warning(f"Limite de {max_concurrent} clientes atingido. Ignorando {phone}.")
+                continue
+            if phone not in self.clients:
+                result = await self.start_client(phone)
+                if isinstance(result, TelegramClient):  # Retornou um client pendente
+                    self.pending_clients[phone] = result
+                    logger.info(f"Cliente {phone} aguardando código de autenticação.")
+    
     # Os outros métodos permanecem os mesmos
     
     async def run(self):
