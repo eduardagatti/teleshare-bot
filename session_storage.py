@@ -15,44 +15,81 @@ class SessionStorage:
         self.db_url = db_url or os.environ.get('DATABASE_URL')
         
         if self.db_url:
-            # Inicializar banco de dados PostgreSQL
+            # Inicializar banco de dados
             self.init_db()
         else:
             logger.error("DATABASE_URL não encontrada. Configure a variável de ambiente.")
     
+    def parse_db_url(self):
+        """Parse a DATABASE_URL para obter os parâmetros de conexão"""
+        url = urlparse(self.db_url)
+        dbname = url.path[1:]  # Remover a barra inicial
+        user = url.username
+        password = url.password
+        host = url.hostname
+        port = url.port or 5432
+        
+        return {
+            'database': dbname,
+            'user': user,
+            'password': password,
+            'host': host,
+            'port': port
+        }
+    
     def get_connection(self):
         """Obtém conexão com o banco de dados PostgreSQL"""
-        return psycopg2.connect(self.db_url, sslmode='require')
+        # Converter postgres:// para postgresql:// se necessário
+        if self.db_url.startswith('postgres://'):
+            db_url = self.db_url.replace('postgres://', 'postgresql://', 1)
+        else:
+            db_url = self.db_url
+            
+        return psycopg2.connect(db_url, sslmode='require')
     
     def init_db(self):
         """Inicializa o banco de dados PostgreSQL"""
         try:
-            conn = self.get_connection()
-            cursor = conn.cursor()
+            max_retries = 5
+            for attempt in range(max_retries):
+                try:
+                    conn = self.get_connection()
+                    cursor = conn.cursor()
+                    
+                    # Tabela para sessões
+                    cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS telethon_sessions (
+                        phone_number TEXT PRIMARY KEY,
+                        session_data TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                    ''')
+                    
+                    # Tabela para redirecionamentos
+                    cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS redirections_backup (
+                        id SERIAL PRIMARY KEY,
+                        data JSONB NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    ''')
+                    
+                    conn.commit()
+                    conn.close()
+                    
+                    logger.info(f"Banco de dados PostgreSQL inicializado")
+                    return True
+                except Exception as inner_e:
+                    logger.error(f"Tentativa {attempt+1}/{max_retries} falhou: {inner_e}")
+                    if attempt < max_retries - 1:
+                        # Esperar antes de tentar novamente
+                        time.sleep(2)
             
-            # Tabela para sessões
-            cursor.execute('''
-            CREATE TABLE IF NOT EXISTS telethon_sessions (
-                phone_number TEXT PRIMARY KEY,
-                session_data TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            )
-            ''')
-            
-            # Tabela para redirecionamentos
-            cursor.execute('''
-            CREATE TABLE IF NOT EXISTS redirections_backup (
-                id SERIAL PRIMARY KEY,
-                data JSONB NOT NULL,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-            ''')
-            
-            conn.commit()
-            conn.close()
-            logger.info(f"Banco de dados PostgreSQL inicializado")
+            raise Exception(f"Falha após {max_retries} tentativas de conexão")
         except Exception as e:
-            logger.error(f"Erro ao inicializar banco de dados PostgreSQL: {e}")
+            logger.error(f"Erro crítico ao inicializar banco de dados PostgreSQL: {e}")
+            # Falhar de forma silenciosa para manter compatibilidade
+            return False
     
     def save_session(self, phone_number, session_string):
         """Salva uma sessão no banco de dados PostgreSQL"""

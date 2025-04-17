@@ -23,6 +23,32 @@ logging.getLogger('').addHandler(console)
 
 logger = logging.getLogger(__name__)
 
+def test_db_connection():
+    """Testa a conexão com o banco de dados PostgreSQL"""
+    try:
+        db_url = DATABASE_URL
+        if not db_url:
+            logger.error("DATABASE_URL não encontrada.")
+            return False
+        
+        import psycopg2
+        
+        # Corrigir URL se necessário
+        if db_url.startswith('postgres://'):
+            db_url = db_url.replace('postgres://', 'postgresql://', 1)
+        
+        conn = psycopg2.connect(db_url, sslmode='require')
+        cursor = conn.cursor()
+        cursor.execute('SELECT 1')
+        cursor.fetchone()
+        conn.close()
+        
+        logger.info("Conexão com o banco de dados PostgreSQL testada com sucesso!")
+        return True
+    except Exception as e:
+        logger.error(f"Erro ao testar conexão com o banco de dados: {e}")
+        return False
+
 async def monitor_resources():
     """Monitora uso de memória e CPU"""
     while True:
@@ -47,7 +73,7 @@ async def periodic_backup(teleshare):
                 except Exception as e:
                     logger.error(f"Erro ao fazer backup da sessão {phone}: {e}")
             
-            # Criar backup geral (arquivo JSON)
+            # Criar backup geral
             teleshare.session_storage.create_backup()
             
             # Backup de redirecionamentos
@@ -60,6 +86,9 @@ async def periodic_backup(teleshare):
         await asyncio.sleep(300)  # Backup a cada 5 minutos
 
 async def main():
+    # Testar conexão com o banco de dados
+    test_db_connection()
+    
     # Verifica se as configurações necessárias estão presentes
     if not API_ID or not API_HASH:
         logger.error("API_ID e API_HASH são obrigatórios! Configure-os no arquivo .env")
@@ -82,6 +111,30 @@ async def main():
         logger.info(f"Restaurando redirecionamentos do PostgreSQL...")
         teleshare.storage.redirections = backup_redirections
         teleshare.storage.save_data()  # Salvar os redirecionamentos restaurados
+        
+    # Configura os manipuladores de comando no bot_client, passando o teleshare
+    await setup_command_handlers(bot_client, teleshare.storage, teleshare)
+        
+    logger.info(f"Bot TeleShare iniciado com token: {BOT_TOKEN[:10]}...")
+    
+    # Fazer um backup inicial
+    await teleshare.backup_all_data()
+    logger.info("Backup inicial realizado")
+        
+    # Executa o bot, o TeleShare, backups e o monitoramento de recursos simultaneamente
+    # Usando run_until_complete para evitar que o programa termine imediatamente
+    try:
+        await asyncio.gather(
+            teleshare.run(),  # Gerencia clientes de usuário
+            bot_client.run_until_disconnected(),  # Responde como bot
+            monitor_resources(),  # Monitora uso de recursos
+            periodic_backup(teleshare)  # Realiza backups periódicos
+        )
+    except Exception as e:
+        logger.error(f"Erro na execução principal: {e}")
+        # Tentar reconectar em caso de erro
+        await asyncio.sleep(5)
+        return await main()  # Reiniciar em caso de erro
 
 if __name__ == "__main__":
     asyncio.run(main())
