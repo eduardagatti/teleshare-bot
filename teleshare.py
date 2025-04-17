@@ -12,7 +12,7 @@ from session_storage import SessionStorage
 logger = logging.getLogger(__name__)
 
 class TeleShare:
-    def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, bot_client=None):
+    def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
         self.api_id = api_id
         self.api_hash = api_hash
         self.sessions_dir = sessions_dir
@@ -20,9 +20,9 @@ class TeleShare:
         self.clients = {}  # Dicionário para armazenar clientes ativos
         self.bot_client = bot_client  # Cliente do bot para notificações
         self.pending_clients = {}  # Para armazenar clientes pendentes de autenticação
-        
-        # Inicializar armazenamento de sessões
-        self.session_storage = SessionStorage()
+    
+        # Inicializar armazenamento de sessões com DATABASE_URL
+        self.session_storage = SessionStorage(database_url)
     
     async def start_client(self, phone_number):
         """Inicia um cliente para um número de telefone específico"""

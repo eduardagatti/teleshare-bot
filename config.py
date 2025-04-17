@@ -20,3 +20,4 @@ os.makedirs(SESSIONS_DIR, exist_ok=True)
 # Caminhos para arquivos de dados
 REDIRECTIONS_FILE = os.path.join(DATA_DIR, "redirections.json")
 USERS_FILE = os.path.join(DATA_DIR, "users.json")
+DATABASE_URL = os.environ.get("DATABASE_URL")

@@ -1,30 +1,36 @@
-import sqlite3
 import os
 import json
 import logging
 import time
+import psycopg2
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
 class SessionStorage:
-    def __init__(self, db_path="data/sessions.db", backup_file="data/sessions_backup.json"):
-        self.db_path = db_path
+    def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
         self.backup_file = backup_file
         
-        # Garantir que os diretórios existem
-        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        # Usar variável de ambiente do Heroku ou valor padrão
+        self.db_url = db_url or os.environ.get('DATABASE_URL')
         
-        # Inicializar banco de dados
-        self.init_db()
-        
-        # Restaurar do backup, se existir
-        self.restore_from_backup()
+        if self.db_url:
+            # Inicializar banco de dados PostgreSQL
+            self.init_db()
+        else:
+            logger.error("DATABASE_URL não encontrada. Configure a variável de ambiente.")
+    
+    def get_connection(self):
+        """Obtém conexão com o banco de dados PostgreSQL"""
+        return psycopg2.connect(self.db_url, sslmode='require')
     
     def init_db(self):
-        """Inicializa o banco de dados SQLite"""
+        """Inicializa o banco de dados PostgreSQL"""
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self.get_connection()
             cursor = conn.cursor()
+            
+            # Tabela para sessões
             cursor.execute('''
             CREATE TABLE IF NOT EXISTS telethon_sessions (
                 phone_number TEXT PRIMARY KEY,
@@ -32,36 +38,43 @@ class SessionStorage:
                 updated_at INTEGER NOT NULL
             )
             ''')
+            
+            # Tabela para redirecionamentos
+            cursor.execute('''
+            CREATE TABLE IF NOT EXISTS redirections_backup (
+                id SERIAL PRIMARY KEY,
+                data JSONB NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            ''')
+            
             conn.commit()
             conn.close()
-            logger.info(f"Banco de dados SQLite inicializado em {self.db_path}")
+            logger.info(f"Banco de dados PostgreSQL inicializado")
         except Exception as e:
-            logger.error(f"Erro ao inicializar banco de dados SQLite: {e}")
+            logger.error(f"Erro ao inicializar banco de dados PostgreSQL: {e}")
     
     def save_session(self, phone_number, session_string):
-        """Salva uma sessão no banco de dados e no backup"""
+        """Salva uma sessão no banco de dados PostgreSQL"""
         try:
             current_time = int(time.time())
             
-            conn = sqlite3.connect(self.db_path)
+            conn = self.get_connection()
             cursor = conn.cursor()
             
             # Verificar se a sessão já existe
-            cursor.execute("SELECT 1 FROM telethon_sessions WHERE phone_number = ?", (phone_number,))
+            cursor.execute("SELECT 1 FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
             if cursor.fetchone():
                 # Atualizar sessão existente
-                cursor.execute("UPDATE telethon_sessions SET session_data = ?, updated_at = ? WHERE phone_number = ?", 
+                cursor.execute("UPDATE telethon_sessions SET session_data = %s, updated_at = %s WHERE phone_number = %s", 
                               (session_string, current_time, phone_number))
             else:
                 # Criar nova sessão
-                cursor.execute("INSERT INTO telethon_sessions (phone_number, session_data, updated_at) VALUES (?, ?, ?)", 
+                cursor.execute("INSERT INTO telethon_sessions (phone_number, session_data, updated_at) VALUES (%s, %s, %s)", 
                               (phone_number, session_string, current_time))
             
             conn.commit()
             conn.close()
-            
-            # Criar backup
-            self.create_backup()
             
             logger.info(f"Sessão salva com sucesso para {phone_number}")
             return True
@@ -70,32 +83,31 @@ class SessionStorage:
             return False
     
     def get_session(self, phone_number):
-        """Recupera uma sessão do banco de dados"""
+        """Recupera uma sessão do banco de dados PostgreSQL"""
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self.get_connection()
             cursor = conn.cursor()
-            cursor.execute("SELECT session_data FROM telethon_sessions WHERE phone_number = ?", (phone_number,))
+            cursor.execute("SELECT session_data FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
             result = cursor.fetchone()
             conn.close()
             
             if result:
+                logger.info(f"Sessão recuperada para {phone_number}")
                 return result[0]  # StringSession diretamente
+            logger.warning(f"Sessão não encontrada para {phone_number}")
             return None
         except Exception as e:
             logger.error(f"Erro ao recuperar sessão para {phone_number}: {e}")
             return None
     
     def delete_session(self, phone_number):
-        """Remove uma sessão do banco de dados e atualiza o backup"""
+        """Remove uma sessão do banco de dados PostgreSQL"""
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self.get_connection()
             cursor = conn.cursor()
-            cursor.execute("DELETE FROM telethon_sessions WHERE phone_number = ?", (phone_number,))
+            cursor.execute("DELETE FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
             conn.commit()
             conn.close()
-            
-            # Atualizar backup
-            self.create_backup()
             
             logger.info(f"Sessão removida para {phone_number}")
             return True
@@ -104,99 +116,71 @@ class SessionStorage:
             return False
     
     def create_backup(self):
-        """Cria um backup de todas as sessões em um arquivo JSON"""
+        """Cria um backup de todas as sessões (não necessário com PostgreSQL, mas mantido para compatibilidade)"""
         try:
-            conn = sqlite3.connect(self.db_path)
+            conn = self.get_connection()
             cursor = conn.cursor()
             cursor.execute("SELECT phone_number, session_data, updated_at FROM telethon_sessions")
             sessions = cursor.fetchall()
             conn.close()
             
-            backup_data = {}
-            for phone, session, updated_at in sessions:
-                backup_data[phone] = {
-                    "session": session,
-                    "updated_at": updated_at
-                }
-            
-            with open(self.backup_file, 'w') as f:
-                json.dump(backup_data, f)
-            
-            logger.info(f"Backup criado com sucesso: {len(sessions)} sessões")
+            count = len(sessions)
+            logger.info(f"Backup verificado com sucesso: {count} sessões no PostgreSQL")
             return True
         except Exception as e:
-            logger.error(f"Erro ao criar backup: {e}")
+            logger.error(f"Erro ao verificar backup: {e}")
             return False
         
     def backup_redirections(self, redirections):
-        """Cria um backup dos redirecionamentos em um arquivo JSON separado"""
-        # Usar diretório temporário do Heroku que persiste entre reinicializações
-        backup_file = "/tmp/redirections_backup.json"
+        """Cria um backup dos redirecionamentos no PostgreSQL"""
         try:
-            with open(backup_file, 'w', encoding='utf-8') as f:
-                json.dump(redirections, f, ensure_ascii=False, indent=4)
-            logger.info(f"Backup de redirecionamentos criado com sucesso em {backup_file}")
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            
+            # Convertemos o dicionário para JSON
+            json_data = json.dumps(redirections, ensure_ascii=False)
+            
+            # Verificar se já existe um registro
+            cursor.execute("SELECT 1 FROM redirections_backup LIMIT 1")
+            if cursor.fetchone():
+                # Atualizar registro existente
+                cursor.execute("UPDATE redirections_backup SET data = %s, updated_at = CURRENT_TIMESTAMP WHERE id = 1", 
+                              (json_data,))
+            else:
+                # Criar novo registro
+                cursor.execute("INSERT INTO redirections_backup (id, data) VALUES (1, %s)", (json_data,))
+            
+            conn.commit()
+            conn.close()
+            
+            logger.info(f"Backup de redirecionamentos criado com sucesso no PostgreSQL")
             return True
         except Exception as e:
             logger.error(f"Erro ao criar backup de redirecionamentos: {e}")
             return False
     
     def restore_redirections(self):
-        """Restaura redirecionamentos do arquivo de backup"""
-        # Verificar primeiro no diretório temporário do Heroku
-        backup_file = "/tmp/redirections_backup.json"
-        if not os.path.exists(backup_file):
-            backup_file = "data/redirections_backup.json"
-            if not os.path.exists(backup_file):
-                logger.info(f"Arquivo de backup de redirecionamentos não encontrado")
-                return None
-    
+        """Restaura redirecionamentos do PostgreSQL"""
         try:
-            with open(backup_file, 'r', encoding='utf-8') as f:
-                redirections = json.load(f)
-            logger.info(f"Redirecionamentos restaurados do backup: {list(redirections.keys())}")
-            return redirections
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            
+            cursor.execute("SELECT data FROM redirections_backup WHERE id = 1")
+            result = cursor.fetchone()
+            conn.close()
+            
+            if result:
+                redirections = json.loads(result[0])
+                logger.info(f"Redirecionamentos restaurados do PostgreSQL: {list(redirections.keys())}")
+                return redirections
+            
+            logger.info(f"Nenhum backup de redirecionamentos encontrado no PostgreSQL")
+            return None
         except Exception as e:
-            logger.error(f"Erro ao restaurar redirecionamentos do backup: {e}")
+            logger.error(f"Erro ao restaurar redirecionamentos do PostgreSQL: {e}")
             return None
     
     def restore_from_backup(self):
-        """Restaura sessões do arquivo de backup"""
-        if not os.path.exists(self.backup_file):
-            logger.info("Arquivo de backup não encontrado. Nenhuma sessão para restaurar.")
-            return False
-        
-        try:
-            with open(self.backup_file, 'r') as f:
-                backup_data = json.load(f)
-            
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            
-            restored_count = 0
-            for phone, data in backup_data.items():
-                session = data["session"]
-                updated_at = data["updated_at"]
-                
-                # Verificar se já existe no banco
-                cursor.execute("SELECT updated_at FROM telethon_sessions WHERE phone_number = ?", (phone,))
-                result = cursor.fetchone()
-                
-                if not result or result[0] < updated_at:
-                    # Backup mais recente, atualizar
-                    if result:
-                        cursor.execute("UPDATE telethon_sessions SET session_data = ?, updated_at = ? WHERE phone_number = ?", 
-                                      (session, updated_at, phone))
-                    else:
-                        cursor.execute("INSERT INTO telethon_sessions (phone_number, session_data, updated_at) VALUES (?, ?, ?)", 
-                                      (phone, session, updated_at))
-                    restored_count += 1
-            
-            conn.commit()
-            conn.close()
-            
-            logger.info(f"Restauradas {restored_count} sessões do backup")
-            return True
-        except Exception as e:
-            logger.error(f"Erro ao restaurar sessões do backup: {e}")
-            return False
+        """Função mantida por compatibilidade - não usada com PostgreSQL"""
+        logger.info("Usando PostgreSQL para persistência, sem necessidade de restauração de arquivo")
+        return True

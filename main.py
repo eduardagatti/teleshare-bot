@@ -2,7 +2,7 @@ import asyncio
 import logging
 import psutil
 import time
-from config import API_ID, API_HASH, BOT_TOKEN, REDIRECTIONS_FILE, USERS_FILE, SESSIONS_DIR
+from config import API_ID, API_HASH, BOT_TOKEN, REDIRECTIONS_FILE, USERS_FILE, SESSIONS_DIR, DATABASE_URL
 from teleshare import TeleShare
 from telethon import TelegramClient
 from handlers.commands import setup_command_handlers
@@ -73,32 +73,15 @@ async def main():
     bot_client = TelegramClient('bot_session', API_ID, API_HASH)
     await bot_client.start(bot_token=BOT_TOKEN)
         
-    # Inicializa o TeleShare para gerenciar contas de usuário, passando o bot_client
-    teleshare = TeleShare(API_ID, API_HASH, REDIRECTIONS_FILE, USERS_FILE, SESSIONS_DIR, bot_client)
+    # Inicializa o TeleShare para gerenciar contas de usuário, passando o bot_client e DATABASE_URL
+    teleshare = TeleShare(API_ID, API_HASH, REDIRECTIONS_FILE, USERS_FILE, SESSIONS_DIR, DATABASE_URL, bot_client)
     
-    # Tentar restaurar redirecionamentos do backup
+    # Tentar restaurar redirecionamentos do backup no PostgreSQL
     backup_redirections = teleshare.session_storage.restore_redirections()
     if backup_redirections:
-        logger.info(f"Restaurando redirecionamentos do backup...")
+        logger.info(f"Restaurando redirecionamentos do PostgreSQL...")
         teleshare.storage.redirections = backup_redirections
         teleshare.storage.save_data()  # Salvar os redirecionamentos restaurados
-        
-    # Configura os manipuladores de comando no bot_client, passando o teleshare
-    await setup_command_handlers(bot_client, teleshare.storage, teleshare)
-        
-    logger.info(f"Bot TeleShare iniciado com token: {BOT_TOKEN[:10]}...")
-    
-    # Fazer um backup inicial
-    await teleshare.backup_all_data()
-    logger.info("Backup inicial realizado")
-        
-    # Executa o bot, o TeleShare, backups e o monitoramento de recursos simultaneamente
-    await asyncio.gather(
-        teleshare.run(),  # Gerencia clientes de usuário
-        bot_client.run_until_disconnected(),  # Responde como bot
-        monitor_resources(),  # Monitora uso de recursos
-        periodic_backup(teleshare)  # Realiza backups periódicos
-    )
 
 if __name__ == "__main__":
     asyncio.run(main())
