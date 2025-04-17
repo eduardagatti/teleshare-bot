@@ -437,8 +437,8 @@ async def setup_command_handlers(client, storage, teleshare):
                 response = "**Seus redirecionamentos:**\n\n"
                 for redir_id, config in redirections.items():
                     status = "✅ Ativo" if config.get("active", True) else "❌ Inativo"
-                    sources = ", ".join(config["sources"])
-                    destinations = ", ".join(config["destinations"])
+                    sources = ", ".join(config.get("sources", []))
+                    destinations = ", ".join(config.get("destinations", []))
                     response += f"**{redir_id}** - {status}\nFontes: {sources}\nDestinos: {destinations}\n\n"
                 await event.respond(response)
                 return
