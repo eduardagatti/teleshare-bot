@@ -104,7 +104,9 @@ class Storage:
     def get_redirections(self, phone_number=None):
         """Retorna todas as configurações de redirecionamento ou apenas de um número específico"""
         if phone_number:
+            logger.info(f"Obtendo redirecionamentos para {phone_number}. Chaves disponíveis: {list(self.redirections.keys())}")
             return self.redirections.get(phone_number, {})
+        logger.info(f"Obtendo todos os redirecionamentos. Chaves disponíveis: {list(self.redirections.keys())}")
         return self.redirections
     
     def get_redirection(self, phone_number, redirection_id):

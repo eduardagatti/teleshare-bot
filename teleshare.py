@@ -114,6 +114,26 @@ class TeleShare:
         """Para todos os clientes ativos"""
         for phone in list(self.clients.keys()):
             await self.stop_client(phone)
+
+    async def backup_all_data(self):
+        """Faz backup manual de todas as sessões e redirecionamentos"""
+        try:
+            # Backup de sessões
+            for phone, client in self.clients.items():
+                session_string = client.session.save()
+                self.session_storage.save_session(phone, session_string)
+        
+            # Backup do banco de dados de sessões
+            self.session_storage.create_backup()
+        
+            # Backup de redirecionamentos
+            self.session_storage.backup_redirections(self.storage.redirections)
+        
+            logger.info("Backup manual completo realizado com sucesso")
+            return True
+        except Exception as e:
+            logger.error(f"Erro no backup manual: {e}")
+            return False
     
     async def run(self):
         """Executa o TeleShare"""
@@ -179,3 +199,5 @@ class TeleShare:
                 except Exception as e:
                     logger.error(f"Erro ao salvar sessão final para {phone}: {e}")
             await self.stop_all_clients()
+
+    

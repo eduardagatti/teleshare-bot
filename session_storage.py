@@ -127,6 +127,34 @@ class SessionStorage:
         except Exception as e:
             logger.error(f"Erro ao criar backup: {e}")
             return False
+        
+    def backup_redirections(self, redirections):
+        """Cria um backup dos redirecionamentos em um arquivo JSON separado"""
+        backup_file = "data/redirections_backup.json"
+        try:
+            with open(backup_file, 'w', encoding='utf-8') as f:
+                json.dump(redirections, f, ensure_ascii=False, indent=4)
+            logger.info(f"Backup de redirecionamentos criado com sucesso")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao criar backup de redirecionamentos: {e}")
+            return False
+    
+    def restore_redirections(self):
+        """Restaura redirecionamentos do arquivo de backup"""
+        backup_file = "data/redirections_backup.json"
+        if not os.path.exists(backup_file):
+            logger.info(f"Arquivo de backup de redirecionamentos não encontrado: {os.path.abspath(backup_file)}")
+            return None
+    
+        try:
+            with open(backup_file, 'r', encoding='utf-8') as f:
+                redirections = json.load(f)
+            logger.info(f"Redirecionamentos restaurados do backup: {list(redirections.keys())}")
+            return redirections
+        except Exception as e:
+            logger.error(f"Erro ao restaurar redirecionamentos do backup: {e}")
+            return None
     
     def restore_from_backup(self):
         """Restaura sessões do arquivo de backup"""

@@ -826,3 +826,13 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond(part)
         else:
             await event.respond(response)
+
+    @client.on(events.NewMessage(pattern='/backup'))
+    async def backup_command(event):
+        """Comando para fazer backup manual dos dados"""
+        if await teleshare.backup_all_data():
+            await event.respond("Backup manual realizado com sucesso!")
+        else:
+            await event.respond("Erro ao realizar backup manual. Verifique os logs.")
+
+

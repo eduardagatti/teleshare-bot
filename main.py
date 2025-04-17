@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import psutil
-import time  # Adicione esta importação também aqui
+import time
 from config import API_ID, API_HASH, BOT_TOKEN, REDIRECTIONS_FILE, USERS_FILE, SESSIONS_DIR
 from teleshare import TeleShare
 from telethon import TelegramClient
@@ -36,7 +36,7 @@ async def monitor_resources():
         await asyncio.sleep(300)  # Verifica a cada 5 minutos
 
 async def periodic_backup(teleshare):
-    """Executa backup periódico do banco de dados de sessões"""
+    """Executa backup periódico do banco de dados de sessões e redirecionamentos"""
     while True:
         try:
             # Salvar todas as sessões ativas
@@ -49,6 +49,10 @@ async def periodic_backup(teleshare):
             
             # Criar backup geral (arquivo JSON)
             teleshare.session_storage.create_backup()
+            
+            # Backup de redirecionamentos
+            teleshare.session_storage.backup_redirections(teleshare.storage.redirections)
+            
             logger.info("Backup periódico concluído")
         except Exception as e:
             logger.error(f"Erro no backup periódico: {e}")
@@ -71,8 +75,15 @@ async def main():
         
     # Inicializa o TeleShare para gerenciar contas de usuário, passando o bot_client
     teleshare = TeleShare(API_ID, API_HASH, REDIRECTIONS_FILE, USERS_FILE, SESSIONS_DIR, bot_client)
+    
+    # Tentar restaurar redirecionamentos do backup
+    backup_redirections = teleshare.session_storage.restore_redirections()
+    if backup_redirections:
+        logger.info(f"Restaurando redirecionamentos do backup...")
+        teleshare.storage.redirections = backup_redirections
+        teleshare.storage.save_data()  # Salvar os redirecionamentos restaurados
         
-    # Configura os manipuladores de comando no bot_client
+    # Configura os manipuladores de comando no bot_client, passando o teleshare
     await setup_command_handlers(bot_client, teleshare.storage, teleshare)
         
     logger.info(f"Bot TeleShare iniciado com token: {BOT_TOKEN[:10]}...")
@@ -82,7 +93,7 @@ async def main():
         teleshare.run(),  # Gerencia clientes de usuário
         bot_client.run_until_disconnected(),  # Responde como bot
         monitor_resources(),  # Monitora uso de recursos
-        periodic_backup(teleshare)  # Adiciona o backup periódico
+        periodic_backup(teleshare)  # Realiza backups periódicos
     )
 
 if __name__ == "__main__":
