@@ -1,7 +1,7 @@
 import logging
 import asyncio
 import os
-import time  # Adicione esta linha
+import time
 from telethon import TelegramClient, functions
 from telethon.sessions import StringSession
 from utils.storage import Storage
@@ -97,7 +97,8 @@ class TeleShare:
     
     async def start_all_clients(self):
         """Inicia todos os clientes configurados"""
-        phone_numbers = list(self.storage.get_all_redirections().keys())
+        # Obtém todos os números de telefone que têm redirecionamentos configurados
+        phone_numbers = list(self.storage.redirections.keys())
         max_concurrent = 10  # Limite de clientes simultâneos
         for phone in phone_numbers:
             if len(self.clients) >= max_concurrent:
@@ -109,7 +110,10 @@ class TeleShare:
                     self.pending_clients[phone] = result
                     logger.info(f"Cliente {phone} aguardando código de autenticação.")
     
-    # Os outros métodos permanecem os mesmos
+    async def stop_all_clients(self):
+        """Para todos os clientes ativos"""
+        for phone in list(self.clients.keys()):
+            await self.stop_client(phone)
     
     async def run(self):
         """Executa o TeleShare"""
