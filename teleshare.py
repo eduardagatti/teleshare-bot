@@ -1,10 +1,13 @@
 import logging
 import asyncio
 import os
+import time  # Adicione esta linha
 from telethon import TelegramClient, functions
+from telethon.sessions import StringSession
 from utils.storage import Storage
 from handlers.messages import setup_message_handlers
 from handlers.commands import setup_command_handlers
+from session_storage import SessionStorage
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +19,10 @@ class TeleShare:
         self.storage = Storage(redirections_file, users_file)
         self.clients = {}  # Dicionário para armazenar clientes ativos
         self.bot_client = bot_client  # Cliente do bot para notificações
+        self.pending_clients = {}  # Para armazenar clientes pendentes de autenticação
+        
+        # Inicializar armazenamento de sessões
+        self.session_storage = SessionStorage()
     
     async def start_client(self, phone_number):
         """Inicia um cliente para um número de telefone específico"""
@@ -28,36 +35,35 @@ class TeleShare:
                     logger.info(f"Cliente para {phone_number} já está ativo.")
                     return True
                 
-                # Verifica integridade do arquivo de sessão
-                session_file = os.path.join(self.sessions_dir, f"{phone_number}")
-                if os.path.exists(session_file):
-                    try:
-                        with open(session_file, 'rb') as f:
-                            f.read(1)  # Tenta ler para garantir que não está corrompido
-                    except Exception as e:
-                        logger.warning(f"Arquivo de sessão corrompido para {phone_number}: {e}. Removendo...")
-                        os.remove(session_file)
+                # Recuperar sessão do armazenamento
+                session_string = self.session_storage.get_session(phone_number)
                 
-                # Cria e inicia o cliente
+                # Criar e iniciar o cliente
                 client = TelegramClient(
-                    session_file,
+                    StringSession(session_string) if session_string else StringSession(),
                     self.api_id,
                     self.api_hash,
                     connection_retries=None,  # Tenta reconectar indefinidamente
                     auto_reconnect=True,
                     timeout=60  # Timeout maior para conexões lentas
                 )
+                
                 await client.connect()
+                
                 if not await client.is_user_authorized():
                     # Solicita código de login (será tratado pelo bot)
                     await client.send_code_request(phone_number)
+                    self.pending_clients[phone_number] = client
                     return client  # Retorna o cliente para o bot lidar com o código
                 else:
                     await client.start()
                 
+                # Salvar a sessão atualizada
+                session_string = client.session.save()
+                self.session_storage.save_session(phone_number, session_string)
+                
                 # Configura manipuladores
                 await setup_message_handlers(client, self.storage)
-                # Não configuramos comandos aqui, pois eles são do bot
                 
                 # Armazena o cliente
                 self.clients[phone_number] = client
@@ -76,6 +82,10 @@ class TeleShare:
         """Para um cliente específico"""
         if phone_number in self.clients:
             try:
+                # Salvar sessão antes de desconectar
+                session_string = self.clients[phone_number].session.save()
+                self.session_storage.save_session(phone_number, session_string)
+                
                 await self.clients[phone_number].disconnect()
                 logger.info(f"Cliente parado para {phone_number}")
             except Exception as e:
@@ -85,30 +95,20 @@ class TeleShare:
             return True
         return False
     
-    async def start_all_clients(self):
-        """Inicia todos os clientes configurados"""
-        phone_numbers = self.storage.redirections.keys()
-        max_concurrent = 10  # Limite de clientes simultâneos
-        for i, phone in enumerate(phone_numbers):
-            if len(self.clients) >= max_concurrent:
-                logger.warning(f"Limite de {max_concurrent} clientes atingido. Ignorando {phone}.")
-                continue
-            if phone not in self.clients:
-                result = await self.start_client(phone)
-                if result is not True and result is not False:  # Retornou um client pendente
-                    logger.info(f"Cliente {phone} aguardando código de autenticação.")
-    
-    async def stop_all_clients(self):
-        """Para todos os clientes ativos"""
-        for phone in list(self.clients.keys()):
-            await self.stop_client(phone)
+    # Os outros métodos permanecem os mesmos
     
     async def run(self):
         """Executa o TeleShare"""
         await self.start_all_clients()
         
         try:
+            last_save_time = 0
+            save_interval = 300  # Salvar a cada 5 minutos
+            
             while True:
+                current_time = int(time.time())
+                should_save = current_time - last_save_time >= save_interval
+                
                 for phone, client in list(self.clients.items()):
                     try:
                         if not client.is_connected():
@@ -119,22 +119,45 @@ class TeleShare:
                                 # Notificar usuário
                                 if self.bot_client:
                                     try:
-                                        user_id = (await client.get_me()).id
-                                        await self.bot_client.send_message(
-                                            user_id,
-                                            f"Sua sessão para {phone} foi desconectada. Use /connect para reconectar."
-                                        )
+                                        user_id = None
+                                        # Tentar obter ID do usuário do armazenamento
+                                        # (você pode adicionar lógica para armazenar user_id)
+                                        if user_id:
+                                            await self.bot_client.send_message(
+                                                user_id,
+                                                f"Sua sessão para {phone} foi desconectada. Use /connect para reconectar."
+                                            )
                                     except Exception as e:
                                         logger.error(f"Erro ao notificar usuário {phone}: {e}")
                                 await self.stop_client(phone)
                             else:
                                 logger.info(f"Cliente {phone} reconectado com sucesso.")
+                                # Salvar sessão após reconexão bem-sucedida
+                                session_string = client.session.save()
+                                self.session_storage.save_session(phone, session_string)
                         else:
                             # Enviar um ping leve para manter a conexão ativa
                             await client(functions.updates.GetStateRequest())
+                            
+                            # Salvar sessão periodicamente
+                            if should_save:
+                                session_string = client.session.save()
+                                self.session_storage.save_session(phone, session_string)
+                                logger.debug(f"Salvo backup periódico da sessão para {phone}")
                     except Exception as e:
                         logger.error(f"Erro ao verificar/reconectar cliente {phone}: {e}")
+                
+                if should_save:
+                    last_save_time = current_time
+                
                 await asyncio.sleep(60)  # Verifica a cada 60 segundos
         except KeyboardInterrupt:
             logger.info("Desligando TeleShare...")
+            # Salvar todas as sessões antes de desligar
+            for phone, client in list(self.clients.items()):
+                try:
+                    session_string = client.session.save()
+                    self.session_storage.save_session(phone, session_string)
+                except Exception as e:
+                    logger.error(f"Erro ao salvar sessão final para {phone}: {e}")
             await self.stop_all_clients()
