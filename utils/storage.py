@@ -58,11 +58,11 @@ class Storage:
         """Adiciona nova configuração de redirecionamento"""
         if phone_number not in self.redirections:
             self.redirections[phone_number] = {}
-        
+    
         # Converter para strings para garantir consistência
         source_ids = [str(id) for id in source_ids]
         destination_ids = [str(id) for id in destination_ids]
-        
+    
         self.redirections[phone_number][redirection_id] = {
             "sources": source_ids,
             "destinations": destination_ids,
@@ -83,6 +83,16 @@ class Storage:
             "created_at": datetime.now().isoformat()
         }
         self.save_data()
+    
+        # Solicitar backup imediato dos redirecionamentos
+        try:
+            from session_storage import SessionStorage
+            ss = SessionStorage()
+            ss.backup_redirections(self.redirections)
+            logger.info(f"Backup de redirecionamentos criado após adicionar '{redirection_id}'")
+        except Exception as e:
+            logger.error(f"Erro ao criar backup após adicionar redirecionamento: {e}")
+    
         return True
     
     def remove_redirection(self, phone_number, redirection_id):

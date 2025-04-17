@@ -130,11 +130,12 @@ class SessionStorage:
         
     def backup_redirections(self, redirections):
         """Cria um backup dos redirecionamentos em um arquivo JSON separado"""
-        backup_file = "data/redirections_backup.json"
+        # Usar diretório temporário do Heroku que persiste entre reinicializações
+        backup_file = "/tmp/redirections_backup.json"
         try:
             with open(backup_file, 'w', encoding='utf-8') as f:
                 json.dump(redirections, f, ensure_ascii=False, indent=4)
-            logger.info(f"Backup de redirecionamentos criado com sucesso")
+            logger.info(f"Backup de redirecionamentos criado com sucesso em {backup_file}")
             return True
         except Exception as e:
             logger.error(f"Erro ao criar backup de redirecionamentos: {e}")
@@ -142,10 +143,13 @@ class SessionStorage:
     
     def restore_redirections(self):
         """Restaura redirecionamentos do arquivo de backup"""
-        backup_file = "data/redirections_backup.json"
+        # Verificar primeiro no diretório temporário do Heroku
+        backup_file = "/tmp/redirections_backup.json"
         if not os.path.exists(backup_file):
-            logger.info(f"Arquivo de backup de redirecionamentos não encontrado: {os.path.abspath(backup_file)}")
-            return None
+            backup_file = "data/redirections_backup.json"
+            if not os.path.exists(backup_file):
+                logger.info(f"Arquivo de backup de redirecionamentos não encontrado")
+                return None
     
         try:
             with open(backup_file, 'r', encoding='utf-8') as f:

@@ -87,6 +87,10 @@ async def main():
     await setup_command_handlers(bot_client, teleshare.storage, teleshare)
         
     logger.info(f"Bot TeleShare iniciado com token: {BOT_TOKEN[:10]}...")
+    
+    # Fazer um backup inicial
+    await teleshare.backup_all_data()
+    logger.info("Backup inicial realizado")
         
     # Executa o bot, o TeleShare, backups e o monitoramento de recursos simultaneamente
     await asyncio.gather(
