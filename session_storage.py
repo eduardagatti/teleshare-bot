@@ -10,25 +10,19 @@ logger = logging.getLogger(__name__)
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
         self.backup_file = backup_file
-        
-        # Usar variável de ambiente do Heroku ou valor padrão
         self.db_url = db_url or os.environ.get('DATABASE_URL')
-        
         if self.db_url:
-            # Inicializar banco de dados
             self.init_db()
         else:
             logger.error("DATABASE_URL não encontrada. Configure a variável de ambiente.")
-    
+
     def parse_db_url(self):
-        """Parse a DATABASE_URL para obter os parâmetros de conexão"""
         url = urlparse(self.db_url)
-        dbname = url.path[1:]  # Remover a barra inicial
+        dbname = url.path[1:]
         user = url.username
         password = url.password
         host = url.hostname
         port = url.port or 5432
-        
         return {
             'database': dbname,
             'user': user,
@@ -36,27 +30,21 @@ class SessionStorage:
             'host': host,
             'port': port
         }
-    
+
     def get_connection(self):
-        """Obtém conexão com o banco de dados PostgreSQL"""
-        # Converter postgres:// para postgresql:// se necessário
         if self.db_url.startswith('postgres://'):
             db_url = self.db_url.replace('postgres://', 'postgresql://', 1)
         else:
             db_url = self.db_url
-            
         return psycopg2.connect(db_url, sslmode='require')
-    
+
     def init_db(self):
-        """Inicializa o banco de dados PostgreSQL"""
         try:
             max_retries = 5
             for attempt in range(max_retries):
                 try:
                     conn = self.get_connection()
                     cursor = conn.cursor()
-                    
-                    # Tabela para sessões
                     cursor.execute('''
                     CREATE TABLE IF NOT EXISTS telethon_sessions (
                         phone_number TEXT PRIMARY KEY,
@@ -64,8 +52,6 @@ class SessionStorage:
                         updated_at INTEGER NOT NULL
                     )
                     ''')
-                    
-                    # Tabela para redirecionamentos
                     cursor.execute('''
                     CREATE TABLE IF NOT EXISTS redirections_backup (
                         id SERIAL PRIMARY KEY,
@@ -73,151 +59,204 @@ class SessionStorage:
                         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                     ''')
-                    
+                    cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS scheduled_messages (
+                        id SERIAL PRIMARY KEY,
+                        phone_number TEXT NOT NULL,
+                        redirection_ids TEXT[] NOT NULL,
+                        message_data JSONB NOT NULL,
+                        schedule_type TEXT NOT NULL, -- 'once' or 'daily'
+                        schedule_time TIMESTAMP, -- for 'once'
+                        daily_time TIME, -- for 'daily'
+                        active BOOLEAN DEFAULT TRUE,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    ''')
                     conn.commit()
                     conn.close()
-                    
-                    logger.info(f"Banco de dados PostgreSQL inicializado")
+                    logger.info("Banco de dados PostgreSQL inicializado")
                     return True
                 except Exception as inner_e:
                     logger.error(f"Tentativa {attempt+1}/{max_retries} falhou: {inner_e}")
                     if attempt < max_retries - 1:
-                        # Esperar antes de tentar novamente
                         time.sleep(2)
-            
             raise Exception(f"Falha após {max_retries} tentativas de conexão")
         except Exception as e:
             logger.error(f"Erro crítico ao inicializar banco de dados PostgreSQL: {e}")
-            # Falhar de forma silenciosa para manter compatibilidade
             return False
-    
+
     def save_session(self, phone_number, session_string):
-        """Salva uma sessão no banco de dados PostgreSQL"""
         try:
             current_time = int(time.time())
-            
             conn = self.get_connection()
             cursor = conn.cursor()
-            
-            # Verificar se a sessão já existe
             cursor.execute("SELECT 1 FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
             if cursor.fetchone():
-                # Atualizar sessão existente
-                cursor.execute("UPDATE telethon_sessions SET session_data = %s, updated_at = %s WHERE phone_number = %s", 
+                cursor.execute("UPDATE telethon_sessions SET session_data = %s, updated_at = %s WHERE phone_number = %s",
                               (session_string, current_time, phone_number))
             else:
-                # Criar nova sessão
-                cursor.execute("INSERT INTO telethon_sessions (phone_number, session_data, updated_at) VALUES (%s, %s, %s)", 
+                cursor.execute("INSERT INTO telethon_sessions (phone_number, session_data, updated_at) VALUES (%s, %s, %s)",
                               (phone_number, session_string, current_time))
-            
             conn.commit()
             conn.close()
-            
             logger.info(f"Sessão salva com sucesso para {phone_number}")
             return True
         except Exception as e:
             logger.error(f"Erro ao salvar sessão para {phone_number}: {e}")
             return False
-    
+
     def get_session(self, phone_number):
-        """Recupera uma sessão do banco de dados PostgreSQL"""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
             cursor.execute("SELECT session_data FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
             result = cursor.fetchone()
             conn.close()
-            
             if result:
                 logger.info(f"Sessão recuperada para {phone_number}")
-                return result[0]  # StringSession diretamente
+                return result[0]
             logger.warning(f"Sessão não encontrada para {phone_number}")
             return None
         except Exception as e:
             logger.error(f"Erro ao recuperar sessão para {phone_number}: {e}")
             return None
-    
+
     def delete_session(self, phone_number):
-        """Remove uma sessão do banco de dados PostgreSQL"""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
             cursor.execute("DELETE FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
             conn.commit()
             conn.close()
-            
             logger.info(f"Sessão removida para {phone_number}")
             return True
         except Exception as e:
             logger.error(f"Erro ao remover sessão para {phone_number}: {e}")
             return False
-    
+
     def create_backup(self):
-        """Cria um backup de todas as sessões (não necessário com PostgreSQL, mas mantido para compatibilidade)"""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
             cursor.execute("SELECT phone_number, session_data, updated_at FROM telethon_sessions")
             sessions = cursor.fetchall()
             conn.close()
-            
             count = len(sessions)
             logger.info(f"Backup verificado com sucesso: {count} sessões no PostgreSQL")
             return True
         except Exception as e:
             logger.error(f"Erro ao verificar backup: {e}")
             return False
-        
+
     def backup_redirections(self, redirections):
-        """Cria um backup dos redirecionamentos no PostgreSQL"""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
-        
-            # Convertemos o dicionário para JSON (certifique-se de que é uma string)
             json_data = json.dumps(redirections, ensure_ascii=False)
-        
-            # Verificar se já existe um registro
             cursor.execute("SELECT 1 FROM redirections_backup LIMIT 1")
             if cursor.fetchone():
-                # Atualizar registro existente
-                cursor.execute("UPDATE redirections_backup SET data = %s::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = 1", 
+                cursor.execute("UPDATE redirections_backup SET data = %s::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
                               (json_data,))
             else:
-                # Criar novo registro
                 cursor.execute("INSERT INTO redirections_backup (id, data) VALUES (1, %s::jsonb)", (json_data,))
-        
             conn.commit()
             conn.close()
-        
-            logger.info(f"Backup de redirecionamentos criado com sucesso no PostgreSQL")
+            logger.info("Backup de redirecionamentos criado com sucesso no PostgreSQL")
             return True
         except Exception as e:
             logger.error(f"Erro ao criar backup de redirecionamentos: {e}")
             return False
 
     def restore_redirections(self):
-        """Restaura redirecionamentos do PostgreSQL"""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
-        
             cursor.execute("SELECT data FROM redirections_backup WHERE id = 1")
             result = cursor.fetchone()
             conn.close()
-        
             if result:
-                # Garantir que estamos trabalhando com uma string
                 if isinstance(result[0], dict):
                     redirections = result[0]
                 else:
                     redirections = json.loads(result[0])
-                
                 logger.info(f"Redirecionamentos restaurados do PostgreSQL: {list(redirections.keys())}")
                 return redirections
-        
-            logger.info(f"Nenhum backup de redirecionamentos encontrado no PostgreSQL")
+            logger.info("Nenhum backup de redirecionamentos encontrado no PostgreSQL")
             return None
         except Exception as e:
             logger.error(f"Erro ao restaurar redirecionamentos do PostgreSQL: {e}")
             return None
+
+    def save_scheduled_message(self, phone_number, redirection_ids, message_data, schedule_type, schedule_time=None, daily_time=None):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            json_data = json.dumps(message_data, ensure_ascii=False)
+            cursor.execute(
+                """
+                INSERT INTO scheduled_messages (phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (phone_number, redirection_ids, json_data, schedule_type, schedule_time, daily_time)
+            )
+            scheduled_id = cursor.fetchone()[0]
+            conn.commit()
+            conn.close()
+            logger.info(f"Mensagem agendada salva com ID {scheduled_id} para {phone_number}")
+            return scheduled_id
+        except Exception as e:
+            logger.error(f"Erro ao salvar mensagem agendada para {phone_number}: {e}")
+            return None
+
+    def get_scheduled_messages(self, phone_number=None):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            if phone_number:
+                cursor.execute(
+                    """
+                    SELECT id, phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time, active
+                    FROM scheduled_messages WHERE phone_number = %s AND active = TRUE
+                    """,
+                    (phone_number,)
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT id, phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time, active
+                    FROM scheduled_messages WHERE active = TRUE
+                    """
+                )
+            results = cursor.fetchall()
+            conn.close()
+            scheduled = []
+            for row in results:
+                scheduled.append({
+                    "id": row[0],
+                    "phone_number": row[1],
+                    "redirection_ids": row[2],
+                    "message_data": row[3] if isinstance(row[3], dict) else json.loads(row[3]),
+                    "schedule_type": row[4],
+                    "schedule_time": row[5],
+                    "daily_time": row[6],
+                    "active": row[7]
+                })
+            logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
+            return scheduled
+        except Exception as e:
+            logger.error(f"Erro ao recuperar mensagens agendadas: {e}")
+            return []
+
+    def delete_scheduled_message(self, scheduled_id):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("UPDATE scheduled_messages SET active = FALSE WHERE id = %s", (scheduled_id,))
+            conn.commit()
+            conn.close()
+            logger.info(f"Mensagem agendada ID {scheduled_id} desativada")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao desativar mensagem agendada ID {scheduled_id}: {e}")
+            return False
