@@ -177,10 +177,10 @@ class TeleShare:
             await asyncio.sleep(60)
 
     async def run(self):
-        try:
-            await self.start_all_clients()
-            asyncio.create_task(self.process_scheduled_messages())
+        while True:
             try:
+                await self.start_all_clients()
+                asyncio.create_task(self.process_scheduled_messages())
                 last_save_time = 0
                 save_interval = 300
                 while True:
@@ -220,8 +220,8 @@ class TeleShare:
                     if should_save:
                         last_save_time = current_time
                     await asyncio.sleep(60)
-            except KeyboardInterrupt:
-                logger.info("Desligando TeleShare...")
+            except Exception as e:
+                logger.error(f"Erro crítico no TeleShare.run(): {e}")
             finally:
                 for phone, client in list(self.clients.items()):
                     try:
@@ -231,7 +231,4 @@ class TeleShare:
                     except Exception as e:
                         logger.error(f"Erro ao salvar sessão final para {phone}: {e}")
                 await self.stop_all_clients()
-        except Exception as e:
-            logger.error(f"Erro crítico no TeleShare.run(): {e}")
             await asyncio.sleep(10)
-            await self.run()

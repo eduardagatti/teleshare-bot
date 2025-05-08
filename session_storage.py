@@ -4,11 +4,11 @@ import logging
 import time
 import psycopg2
 from urllib.parse import urlparse
-from datetime import time
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 08/05/2025 para corrigir conversão de daily_time
+# Atualizado em 07/05/2025 para corrigir colisão de namespace com time
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -241,13 +241,10 @@ class SessionStorage:
             for row in results:
                 daily_time = row[6]
                 # Converter daily_time para datetime.time se não for None
-                if daily_time is not None and not isinstance(daily_time, time):
+                if daily_time is not None:
                     try:
-                        # Assumindo que daily_time pode ser uma string no formato HH:MM ou um objeto TIME
-                        if isinstance(daily_time, str):
-                            daily_time = time.fromisoformat(daily_time)
-                        else:
-                            daily_time = time(daily_time.hour, daily_time.minute)
+                        # Assumindo que daily_time é um objeto TIME do PostgreSQL
+                        daily_time = datetime.time(daily_time.hour, daily_time.minute)
                     except (ValueError, AttributeError) as e:
                         logger.error(f"Erro ao converter daily_time para {row[1]} ID {row[0]}: {e}")
                         daily_time = None
