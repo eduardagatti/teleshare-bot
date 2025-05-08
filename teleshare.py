@@ -2,7 +2,7 @@ import logging
 import asyncio
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from telethon import TelegramClient, functions, Button
 from telethon.sessions import StringSession
 from utils.storage import Storage
@@ -11,8 +11,6 @@ from handlers.commands import setup_command_handlers
 from session_storage import SessionStorage
 
 logger = logging.getLogger(__name__)
-
-# Atualizado em 08/05/2025 para forçar deploy
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -120,6 +118,7 @@ class TeleShare:
             try:
                 now = datetime.now()
                 scheduled = self.session_storage.get_scheduled_messages()
+                logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
                 for msg in scheduled:
                     phone = msg["phone_number"]
                     if phone not in self.clients:
@@ -168,6 +167,7 @@ class TeleShare:
                                     logger.error(f"Erro ao enviar mensagem agendada ID {msg['id']} para {dest_id}: {e}")
                         if msg["schedule_type"] == "once":
                             self.session_storage.delete_scheduled_message(msg["id"])
+                            logger.info(f"Mensagem agendada ID {msg['id']} desativada após envio")
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
             await asyncio.sleep(60)
