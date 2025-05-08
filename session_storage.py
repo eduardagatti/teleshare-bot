@@ -8,7 +8,7 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 07/05/2025 para corrigir colisão de namespace e lidar com mensagens do tipo 'once'
+# Atualizado em 07/05/2025 para lidar robustamente com daily_time inválido e corrigir recuperação de mensagens
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -256,7 +256,7 @@ class SessionStorage:
                 daily_time = row[6]
                 logger.debug(f"Recuperando mensagem ID {row[0]} para {row[1]}, schedule_type: {row[4]}, schedule_time: {row[5]}, daily_time: {daily_time}, tipo: {type(daily_time)}")
                 converted_daily_time = None
-                if daily_time is not None:
+                if daily_time is not None and row[4] == 'daily':
                     try:
                         if isinstance(daily_time, str):
                             try:
@@ -264,18 +264,20 @@ class SessionStorage:
                             except ValueError:
                                 converted_daily_time = datetime.strptime(daily_time, "%H:%M").time()
                         elif isinstance(daily_time, (int, float)):
-                            hours = int(daily_time // 60)
-                            minutes = int(daily_time % 60)
-                            if 0 <= hours <= 23 and 0 <= minutes <= 59:
+                            total_minutes = int(daily_time)
+                            if 0 <= total_minutes <= 1439:  # Máximo de 23:59
+                                hours = total_minutes // 60
+                                minutes = total_minutes % 60
                                 converted_daily_time = datetime.time(hours, minutes)
                             else:
-                                logger.error(f"Valor inválido para daily_time (minutos fora do intervalo): {daily_time}")
+                                logger.error(f"Valor inválido para daily_time (minutos fora do intervalo 0-1439): {daily_time} em mensagem ID {row[0]}")
                         elif hasattr(daily_time, 'hour') and hasattr(daily_time, 'minute'):
                             converted_daily_time = datetime.time(daily_time.hour, daily_time.minute)
                         else:
-                            logger.error(f"Formato desconhecido para daily_time em mensagem ID {row[0]}: {daily_time}")
-                    except (ValueError, AttributeError) as e:
-                        logger.error(f"Erro ao converter daily_time para {row[1]} ID {row[0]}: {e}")
+                            logger.error(f"Formato desconhecido para daily_time em mensagem ID {row[0]}: {daily_time}, tipo: {type(daily_time)}")
+                    except (ValueError, AttributeError, TypeError) as e:
+                        logger.error(f"Erro ao converter daily_time para mensagem ID {row[0]} de {row[1]}: {e}")
+                        continue  # Ignora mensagens com daily_time inválido
                 scheduled.append({
                     "id": row[0],
                     "phone_number": row[1],
@@ -286,7 +288,7 @@ class SessionStorage:
                     "daily_time": converted_daily_time,
                     "active": row[7]
                 })
-            logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
+            logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas para {'phone ' + phone_number if phone_number else 'todos'}")
             return scheduled
         except Exception as e:
             logger.error(f"Erro ao recuperar mensagens agendadas: {e}")

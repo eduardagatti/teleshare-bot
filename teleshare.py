@@ -130,7 +130,7 @@ class TeleShare:
                     if msg["schedule_type"] == "once" and msg["schedule_time"]:
                         time_diff = (now - msg["schedule_time"]).total_seconds() / 60.0
                         logger.debug(f"Mensagem ID {msg['id']} tipo 'once', now: {now}, schedule_time: {msg['schedule_time']}, diferença: {time_diff} minutos")
-                        if 0 <= time_diff <= 5:  # Aumentado para 5 minutos
+                        if 0 <= time_diff <= 5:  # Janela de 5 minutos
                             should_send = True
                     elif msg["schedule_type"] == "daily" and msg["daily_time"]:
                         if not hasattr(msg["daily_time"], 'hour') or not hasattr(msg["daily_time"], 'minute'):
