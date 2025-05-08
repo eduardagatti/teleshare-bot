@@ -121,6 +121,7 @@ class TeleShare:
                 logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
                 for msg in scheduled:
                     phone = msg["phone_number"]
+                    logger.debug(f"Processando mensagem ID {msg['id']} para {phone}, tipo: {msg['schedule_type']}, daily_time: {msg['daily_time']}, tipo daily_time: {type(msg['daily_time'])}")
                     if phone not in self.clients:
                         logger.warning(f"Cliente para {phone} não está ativo. Pulando mensagem agendada ID {msg['id']}.")
                         continue
@@ -130,6 +131,9 @@ class TeleShare:
                         if now >= msg["schedule_time"] and now < msg["schedule_time"] + timedelta(minutes=1):
                             should_send = True
                     elif msg["schedule_type"] == "daily" and msg["daily_time"]:
+                        if not isinstance(msg["daily_time"], time):
+                            logger.error(f"daily_time não é datetime.time para mensagem ID {msg['id']}, phone {phone}: {msg['daily_time']}")
+                            continue
                         current_time = now.time()
                         scheduled_time = msg["daily_time"]
                         if current_time.hour == scheduled_time.hour and current_time.minute == scheduled_time.minute:

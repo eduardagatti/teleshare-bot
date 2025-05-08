@@ -4,10 +4,11 @@ import logging
 import time
 import psycopg2
 from urllib.parse import urlparse
+from datetime import time
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 07/05/2025 as 21:04 para corrigir importação para psycopg2
+# Atualizado em 08/05/2025 para corrigir conversão de daily_time
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -238,6 +239,18 @@ class SessionStorage:
             conn.close()
             scheduled = []
             for row in results:
+                daily_time = row[6]
+                # Converter daily_time para datetime.time se não for None
+                if daily_time is not None and not isinstance(daily_time, time):
+                    try:
+                        # Assumindo que daily_time pode ser uma string no formato HH:MM ou um objeto TIME
+                        if isinstance(daily_time, str):
+                            daily_time = time.fromisoformat(daily_time)
+                        else:
+                            daily_time = time(daily_time.hour, daily_time.minute)
+                    except (ValueError, AttributeError) as e:
+                        logger.error(f"Erro ao converter daily_time para {row[1]} ID {row[0]}: {e}")
+                        daily_time = None
                 scheduled.append({
                     "id": row[0],
                     "phone_number": row[1],
@@ -245,7 +258,7 @@ class SessionStorage:
                     "message_data": row[3] if isinstance(row[3], dict) else json.loads(row[3]),
                     "schedule_type": row[4],
                     "schedule_time": row[5],
-                    "daily_time": row[6],
+                    "daily_time": daily_time,
                     "active": row[7]
                 })
             logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
