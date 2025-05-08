@@ -2,7 +2,7 @@ import logging
 import asyncio
 import os
 import time
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from telethon import TelegramClient, functions, Button
 from telethon.sessions import StringSession
 from utils.storage import Storage
@@ -131,8 +131,8 @@ class TeleShare:
                         if now >= msg["schedule_time"] and now < msg["schedule_time"] + timedelta(minutes=1):
                             should_send = True
                     elif msg["schedule_type"] == "daily" and msg["daily_time"]:
-                        if not isinstance(msg["daily_time"], time):
-                            logger.error(f"daily_time não é datetime.time para mensagem ID {msg['id']}, phone {phone}: {msg['daily_time']}")
+                        if not hasattr(msg["daily_time"], 'hour') or not hasattr(msg["daily_time"], 'minute'):
+                            logger.error(f"daily_time não é um objeto time válido para mensagem ID {msg['id']}, phone {phone}: {msg['daily_time']}")
                             continue
                         current_time = now.time()
                         scheduled_time = msg["daily_time"]

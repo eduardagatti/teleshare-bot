@@ -8,7 +8,7 @@ from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 07/05/2025 para corrigir colisão de namespace com time
+# Atualizado em 07/05/2025 para corrigir conversão de daily_time e lidar com dados inválidos
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -199,13 +199,18 @@ class SessionStorage:
             conn = self.get_connection()
             cursor = conn.cursor()
             json_data = json.dumps(message_data, ensure_ascii=False)
+            # Converter daily_time para string no formato HH:MM:SS se for um objeto datetime.time
+            if daily_time and hasattr(daily_time, 'hour') and hasattr(daily_time, 'minute'):
+                daily_time_str = f"{daily_time.hour:02}:{daily_time.minute:02}:00"
+            else:
+                daily_time_str = daily_time
             cursor.execute(
                 """
                 INSERT INTO scheduled_messages (phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time)
                 VALUES (%s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
-                (phone_number, redirection_ids, json_data, schedule_type, schedule_time, daily_time)
+                (phone_number, redirection_ids, json_data, schedule_type, schedule_time, daily_time_str)
             )
             scheduled_id = cursor.fetchone()[0]
             conn.commit()
@@ -240,11 +245,18 @@ class SessionStorage:
             scheduled = []
             for row in results:
                 daily_time = row[6]
+                logger.debug(f"Recuperando mensagem ID {row[0]} para {row[1]}, daily_time: {daily_time}, tipo: {type(daily_time)}")
                 # Converter daily_time para datetime.time se não for None
                 if daily_time is not None:
                     try:
-                        # Assumindo que daily_time é um objeto TIME do PostgreSQL
-                        daily_time = datetime.time(daily_time.hour, daily_time.minute)
+                        if isinstance(daily_time, str):
+                            # Tenta converter string no formato HH:MM:SS ou HH:MM
+                            daily_time = datetime.strptime(daily_time, "%H:%M:%S").time()
+                        elif hasattr(daily_time, 'hour') and hasattr(daily_time, 'minute'):
+                            daily_time = datetime.time(daily_time.hour, daily_time.minute)
+                        else:
+                            logger.error(f"Formato inválido para daily_time em mensagem ID {row[0]}: {daily_time}")
+                            daily_time = None
                     except (ValueError, AttributeError) as e:
                         logger.error(f"Erro ao converter daily_time para {row[1]} ID {row[0]}: {e}")
                         daily_time = None
