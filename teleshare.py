@@ -32,6 +32,7 @@ class TeleShare:
                     logger.info(f"Cliente para {phone_number} já está ativo.")
                     return True
                 session_string = self.session_storage.get_session(phone_number)
+                logger.info(f"Recuperada sessão para {phone_number}: {'sim' if session_string else 'não'}")
                 client = TelegramClient(
                     StringSession(session_string) if session_string else StringSession(),
                     self.api_id,
@@ -42,17 +43,18 @@ class TeleShare:
                 )
                 await client.connect()
                 if not await client.is_user_authorized():
+                    logger.info(f"Cliente {phone_number} não autorizado. Solicitando código de login.")
                     await client.send_code_request(phone_number)
                     self.pending_clients[phone_number] = client
                     return client
                 else:
                     await client.start()
                 session_string = client.session.save()
-                self.session_storage.save_session(phone_number, session_string)
-                logger.info(f"Sessão salva para {phone_number} após reconexão")
+                save_result = self.session_storage.save_session(phone_number, session_string)
+                logger.info(f"Sessão salva para {phone_number}: {'sucesso' if save_result else 'falha'}")
                 await setup_message_handlers(client, self.storage)
                 self.clients[phone_number] = client
-                logger.info(f"Cliente iniciado para {phone_number}")
+                logger.info(f"Cliente iniciado e adicionado a self.clients para {phone_number}")
                 return True
             except Exception as e:
                 logger.error(f"Tentativa {attempt + 1}/{max_retries} falhou para {phone_number}: {e}")
@@ -66,7 +68,8 @@ class TeleShare:
         if phone_number in self.clients:
             try:
                 session_string = self.clients[phone_number].session.save()
-                self.session_storage.save_session(phone_number, session_string)
+                save_result = self.session_storage.save_session(phone_number, session_string)
+                logger.info(f"Sessão salva antes de desconectar {phone_number}: {'sucesso' if save_result else 'falha'}")
                 await self.clients[phone_number].disconnect()
                 logger.info(f"Cliente parado para {phone_number}")
             except Exception as e:
@@ -74,6 +77,7 @@ class TeleShare:
             finally:
                 del self.clients[phone_number]
             return True
+        logger.warning(f"Tentativa de parar cliente {phone_number}, mas não encontrado em self.clients")
         return False
 
     async def start_all_clients(self):
@@ -88,6 +92,8 @@ class TeleShare:
                 if isinstance(result, TelegramClient):
                     self.pending_clients[phone] = result
                     logger.info(f"Cliente {phone} aguardando código de autenticação.")
+                elif result:
+                    logger.info(f"Cliente {phone} iniciado com sucesso em start_all_clients.")
 
     async def stop_all_clients(self):
         for phone in list(self.clients.keys()):
@@ -97,7 +103,8 @@ class TeleShare:
         try:
             for phone, client in self.clients.items():
                 session_string = client.session.save()
-                self.session_storage.save_session(phone, session_string)
+                save_result = self.session_storage.save_session(phone, session_string)
+                logger.info(f"Backup da sessão para {phone}: {'sucesso' if save_result else 'falha'}")
             self.session_storage.create_backup()
             self.session_storage.backup_redirections(self.storage.redirections)
             logger.info("Backup manual completo realizado com sucesso")
@@ -194,13 +201,14 @@ class TeleShare:
                                 else:
                                     logger.info(f"Cliente {phone} reconectado com sucesso.")
                                     session_string = client.session.save()
-                                    self.session_storage.save_session(phone, session_string)
+                                    save_result = self.session_storage.save_session(phone, session_string)
+                                    logger.info(f"Sessão salva após reconexão para {phone}: {'sucesso' if save_result else 'falha'}")
                             else:
                                 await client(functions.updates.GetStateRequest())
                                 if should_save:
                                     session_string = client.session.save()
-                                    self.session_storage.save_session(phone, session_string)
-                                    logger.debug(f"Salvo backup periódico da sessão para {phone}")
+                                    save_result = self.session_storage.save_session(phone, session_string)
+                                    logger.info(f"Salvo backup periódico da sessão para {phone}: {'sucesso' if save_result else 'falha'}")
                         except Exception as e:
                             logger.error(f"Erro ao verificar/reconectar cliente {phone}: {e}")
                     if should_save:
@@ -212,7 +220,8 @@ class TeleShare:
                 for phone, client in list(self.clients.items()):
                     try:
                         session_string = client.session.save()
-                        self.session_storage.save_session(phone, session_string)
+                        save_result = self.session_storage.save_session(phone, session_string)
+                        logger.info(f"Sessão final salva para {phone}: {'sucesso' if save_result else 'falha'}")
                     except Exception as e:
                         logger.error(f"Erro ao salvar sessão final para {phone}: {e}")
                 await self.stop_all_clients()
