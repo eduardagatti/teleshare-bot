@@ -2,12 +2,12 @@ import os
 import json
 import logging
 import time
-import psycopg
+import psycopg2
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 08/05/2025 para forçar deploy
+# Atualizado em 07/05/2025 as 21:04 para corrigir importação para psycopg2
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -34,11 +34,15 @@ class SessionStorage:
         }
 
     def get_connection(self):
-        if self.db_url.startswith('postgres://'):
-            db_url = self.db_url.replace('postgres://', 'postgresql://', 1)
-        else:
-            db_url = self.db_url
-        return psycopg.connect(db_url, sslmode='require')
+        db_params = self.parse_db_url()
+        return psycopg2.connect(
+            dbname=db_params['database'],
+            user=db_params['user'],
+            password=db_params['password'],
+            host=db_params['host'],
+            port=db_params['port'],
+            sslmode='require'
+        )
 
     def init_db(self):
         try:
