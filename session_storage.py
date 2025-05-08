@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 07/05/2025 para salvar schedule_time como UTC e melhorar depuração de daily_time
+# Atualizado em 07/05/2025 para garantir schedule_time em UTC e melhorar depuração
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -212,12 +212,14 @@ class SessionStorage:
                 else:
                     logger.error(f"daily_time inválido para tipo 'daily': {daily_time}")
             elif schedule_type == 'once':
-                if schedule_time.tzinfo is None:
-                    logger.warning(f"schedule_time sem fuso horário para mensagem de {phone_number}. Assumindo UTC.")
-                    schedule_time = schedule_time.replace(tzinfo=timezone.utc)
+                if schedule_time:
+                    if schedule_time.tzinfo is None:
+                        logger.warning(f"schedule_time sem fuso horário para mensagem de {phone_number}. Deve ser UTC.")
+                        schedule_time = schedule_time.replace(tzinfo=timezone.utc)
+                    logger.debug(f"Salvando mensagem 'once' com schedule_time: {schedule_time} (UTC)")
                 else:
-                    schedule_time = schedule_time.astimezone(timezone.utc)
-                logger.debug(f"Salvando mensagem 'once' com schedule_time: {schedule_time}")
+                    logger.error(f"schedule_time não fornecido para mensagem 'once' de {phone_number}")
+                    return None
             cursor.execute(
                 """
                 INSERT INTO scheduled_messages (phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time)
@@ -260,7 +262,7 @@ class SessionStorage:
             for row in results:
                 daily_time = row[6]
                 schedule_time = row[5]
-                logger.debug(f"Recuperando mensagem ID {row[0]} para {row[1]}, schedule_type: {row[4]}, schedule_time: {schedule_time}, daily_time: {daily_time}, tipo daily_time: {type(daily_time)}")
+                logger.debug(f"Recuperando mensagem ID {row[0]} para {row[1]}, schedule_type: {row[4]}, schedule_time: {schedule_time}, daily_time: {daily_time}, tipo daily_time: {type(daily_time)}, active: {row[7]}")
                 converted_daily_time = None
                 if daily_time is not None and row[4] == 'daily':
                     try:
@@ -271,7 +273,7 @@ class SessionStorage:
                                 converted_daily_time = datetime.strptime(daily_time, "%H:%M").time()
                         elif isinstance(daily_time, (int, float)):
                             total_minutes = int(daily_time)
-                            if 0 <= total_minutes <= 1439:  # Máximo de 23:59
+                            if 0 <= total_minutes <= 1439:
                                 hours = total_minutes // 60
                                 minutes = total_minutes % 60
                                 converted_daily_time = datetime.time(hours, minutes)
@@ -292,7 +294,7 @@ class SessionStorage:
                     "redirection_ids": row[2],
                     "message_data": row[3] if isinstance(row[3], dict) else json.loads(row[3]),
                     "schedule_type": row[4],
-                    "schedule_time": row[5],
+                    "schedule_time": schedule_time,
                     "daily_time": converted_daily_time,
                     "active": row[7]
                 })

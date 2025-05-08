@@ -116,12 +116,14 @@ class TeleShare:
     async def process_scheduled_messages(self):
         while True:
             try:
-                now = datetime.now(timezone.utc)  # Usar UTC explicitamente
+                now = datetime.now(timezone.utc)
                 scheduled = self.session_storage.get_scheduled_messages()
                 logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
                 for msg in scheduled:
                     phone = msg["phone_number"]
-                    logger.debug(f"Processando mensagem ID {msg['id']} para {phone}, tipo: {msg['schedule_type']}, schedule_time: {msg['schedule_time']}, daily_time: {msg['daily_time']}, tipo daily_time: {type(msg['daily_time'])}")
+                    logger.debug(f"Processando mensagem ID {msg['id']} para {phone}, tipo: {msg['schedule_type']}, "
+                                 f"schedule_time: {msg['schedule_time']}, daily_time: {msg['daily_time']}, "
+                                 f"tipo daily_time: {type(msg['daily_time'])}, active: {msg['active']}")
                     if phone not in self.clients:
                         logger.warning(f"Cliente para {phone} não está ativo. Pulando mensagem agendada ID {msg['id']}.")
                         continue
@@ -134,25 +136,30 @@ class TeleShare:
                         else:
                             schedule_time = msg["schedule_time"].astimezone(timezone.utc)
                         time_diff = (now - schedule_time).total_seconds() / 60.0
-                        logger.debug(f"Mensagem ID {msg['id']} tipo 'once', now: {now}, schedule_time: {schedule_time}, diferença: {time_diff} minutos")
-                        if 0 <= time_diff <= 15:  # Janela de 15 minutos
+                        logger.debug(f"Mensagem ID {msg['id']} tipo 'once', now: {now}, schedule_time: {schedule_time}, "
+                                     f"diferença: {time_diff} minutos")
+                        if 0 <= time_diff <= 15:
                             should_send = True
                         elif time_diff > 15:
                             logger.info(f"Mensagem ID {msg['id']} tipo 'once' expirada (diferença: {time_diff} minutos). Desativando.")
                             self.session_storage.delete_scheduled_message(msg["id"])
                             continue
                         elif time_diff < 0:
-                            logger.debug(f"Mensagem ID {msg['id']} tipo 'once' ainda não está na janela de envio (diferença: {time_diff} minutos).")
+                            logger.debug(f"Mensagem ID {msg['id']} tipo 'once' ainda não está na janela de envio "
+                                         f"(diferença: {time_diff} minutos).")
                             continue
                     elif msg["schedule_type"] == "daily" and msg["daily_time"]:
                         if not hasattr(msg["daily_time"], 'hour') or not hasattr(msg["daily_time"], 'minute'):
-                            logger.error(f"daily_time não é um objeto time válido para mensagem ID {msg['id']}, phone {phone}: {msg['daily_time']}")
+                            logger.error(f"daily_time não é um objeto time válido para mensagem ID {msg['id']}, "
+                                         f"phone {phone}: {msg['daily_time']}")
                             continue
                         current_time = now.time()
                         scheduled_time = msg["daily_time"]
-                        time_diff = (current_time.hour * 60 + current_time.minute) - (scheduled_time.hour * 60 + scheduled_time.minute)
-                        logger.debug(f"Mensagem ID {msg['id']} tipo 'daily', current_time: {current_time}, scheduled_time: {scheduled_time}, diferença: {time_diff} minutos")
-                        if abs(time_diff) <= 1:  # Janela de 1 minuto
+                        time_diff = (current_time.hour * 60 + current_time.minute) - \
+                                    (scheduled_time.hour * 60 + scheduled_time.minute)
+                        logger.debug(f"Mensagem ID {msg['id']} tipo 'daily', current_time: {current_time}, "
+                                     f"scheduled_time: {scheduled_time}, diferença: {time_diff} minutos")
+                        if abs(time_diff) <= 1:
                             should_send = True
                     if should_send:
                         for redir_id in msg["redirection_ids"]:
