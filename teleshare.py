@@ -12,6 +12,8 @@ from session_storage import SessionStorage
 
 logger = logging.getLogger(__name__)
 
+# Comentário para forçar o Git a reconhecer como um novo arquivo
+
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
         self.api_id = api_id
