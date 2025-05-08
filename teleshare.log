@@ -4837,3 +4837,68 @@
 2025-03-02 00:20:33,547 - handlers.messages - INFO - Sem redirecionamentos configurados para 5569992150667
 2025-03-02 00:20:40,647 - telethon.network.mtprotosender - INFO - Disconnecting from 149.154.167.92:443/TcpFull...
 2025-03-02 00:20:40,651 - telethon.network.mtprotosender - INFO - Disconnection from 149.154.167.92:443/TcpFull complete!
+2025-05-07 20:08:23,914 - __main__ - ERROR - DATABASE_URL não encontrada.
+2025-05-07 20:08:23,933 - telethon.network.mtprotosender - INFO - Connecting to 149.154.167.92:443/TcpFull...
+2025-05-07 20:08:24,273 - telethon.network.mtprotosender - INFO - Connection to 149.154.167.92:443/TcpFull complete!
+2025-05-07 20:08:25,576 - utils.storage - INFO - Dados carregados com sucesso
+2025-05-07 20:08:25,578 - session_storage - ERROR - DATABASE_URL não encontrada. Configure a variável de ambiente.
+2025-05-07 20:08:25,579 - session_storage - ERROR - Erro ao restaurar redirecionamentos do PostgreSQL: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:08:25,580 - __main__ - INFO - Bot TeleShare iniciado com token: 7744741477...
+2025-05-07 20:08:25,580 - session_storage - ERROR - Erro ao verificar backup: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:08:25,581 - session_storage - ERROR - Erro ao criar backup de redirecionamentos: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:08:25,581 - teleshare - INFO - Backup manual completo realizado com sucesso
+2025-05-07 20:08:25,581 - __main__ - INFO - Backup inicial realizado
+2025-05-07 20:08:25,582 - teleshare - ERROR - Erro crítico no TeleShare.run(): type object 'datetime.time' has no attribute 'time'
+2025-05-07 20:08:25,588 - session_storage - ERROR - Erro ao verificar backup: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:08:25,589 - session_storage - ERROR - Erro ao criar backup de redirecionamentos: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:08:25,589 - __main__ - INFO - Backup periódico concluído
+2025-05-07 20:08:25,589 - session_storage - ERROR - Erro ao recuperar mensagens agendadas: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:08:35,593 - teleshare - ERROR - Erro crítico no TeleShare.run(): type object 'datetime.time' has no attribute 'time'
+2025-05-07 20:08:35,595 - session_storage - ERROR - Erro ao recuperar mensagens agendadas: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:08:44,773 - utils.storage - INFO - Obtendo todos os redirecionamentos. Chaves disponíveis: []
+2025-05-07 20:08:45,598 - teleshare - ERROR - Erro crítico no TeleShare.run(): type object 'datetime.time' has no attribute 'time'
+2025-05-07 20:08:45,599 - session_storage - ERROR - Erro ao recuperar mensagens agendadas: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:08:49,975 - telethon.network.mtprotosender - INFO - Disconnecting from 149.154.167.92:443/TcpFull...
+2025-05-07 20:08:49,977 - telethon.network.mtprotosender - INFO - Disconnection from 149.154.167.92:443/TcpFull complete!
+2025-05-07 20:17:40,196 - __main__ - ERROR - DATABASE_URL não encontrada.
+2025-05-07 20:17:40,206 - telethon.network.mtprotosender - INFO - Connecting to 149.154.167.92:443/TcpFull...
+2025-05-07 20:17:40,464 - telethon.network.mtprotosender - INFO - Connection to 149.154.167.92:443/TcpFull complete!
+2025-05-07 20:17:41,809 - utils.storage - INFO - Dados carregados com sucesso
+2025-05-07 20:17:41,809 - session_storage - ERROR - DATABASE_URL não encontrada. Configure a variável de ambiente.
+2025-05-07 20:17:41,810 - session_storage - ERROR - Erro ao restaurar redirecionamentos do PostgreSQL: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:17:41,811 - __main__ - INFO - Bot TeleShare iniciado com token: 7744741477...
+2025-05-07 20:17:41,811 - session_storage - ERROR - Erro ao verificar backup: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:17:41,812 - session_storage - ERROR - Erro ao criar backup de redirecionamentos: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:17:41,812 - teleshare - INFO - Backup manual completo realizado com sucesso
+2025-05-07 20:17:41,813 - __main__ - INFO - Backup inicial realizado
+2025-05-07 20:17:41,813 - teleshare - ERROR - Erro crítico no TeleShare.run(): type object 'datetime.time' has no attribute 'time'
+2025-05-07 20:17:41,821 - session_storage - ERROR - Erro ao verificar backup: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:17:41,822 - session_storage - ERROR - Erro ao criar backup de redirecionamentos: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:17:41,823 - __main__ - INFO - Backup periódico concluído
+2025-05-07 20:17:41,823 - session_storage - ERROR - Erro ao recuperar mensagens agendadas: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:17:51,815 - teleshare - ERROR - Erro crítico no TeleShare.run(): type object 'datetime.time' has no attribute 'time'
+2025-05-07 20:17:51,816 - session_storage - ERROR - Erro ao recuperar mensagens agendadas: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:18:01,826 - teleshare - ERROR - Erro crítico no TeleShare.run(): type object 'datetime.time' has no attribute 'time'
+2025-05-07 20:18:01,826 - session_storage - ERROR - Erro ao recuperar mensagens agendadas: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:18:11,834 - teleshare - ERROR - Erro crítico no TeleShare.run(): type object 'datetime.time' has no attribute 'time'
+2025-05-07 20:18:11,835 - session_storage - ERROR - Erro ao recuperar mensagens agendadas: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:18:12,001 - telethon.network.mtprotosender - INFO - Disconnecting from 149.154.167.92:443/TcpFull...
+2025-05-07 20:18:12,002 - telethon.network.mtprotosender - INFO - Disconnection from 149.154.167.92:443/TcpFull complete!
+2025-05-07 20:20:27,809 - __main__ - ERROR - DATABASE_URL não encontrada.
+2025-05-07 20:20:27,812 - telethon.network.mtprotosender - INFO - Connecting to 149.154.167.92:443/TcpFull...
+2025-05-07 20:20:28,071 - telethon.network.mtprotosender - INFO - Connection to 149.154.167.92:443/TcpFull complete!
+2025-05-07 20:20:29,383 - utils.storage - INFO - Dados carregados com sucesso
+2025-05-07 20:20:29,384 - session_storage - ERROR - DATABASE_URL não encontrada. Configure a variável de ambiente.
+2025-05-07 20:20:29,385 - session_storage - ERROR - Erro ao restaurar redirecionamentos do PostgreSQL: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:20:29,387 - __main__ - INFO - Bot TeleShare iniciado com token: 7744741477...
+2025-05-07 20:20:29,387 - session_storage - ERROR - Erro ao verificar backup: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:20:29,387 - session_storage - ERROR - Erro ao criar backup de redirecionamentos: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:20:29,388 - teleshare - INFO - Backup manual completo realizado com sucesso
+2025-05-07 20:20:29,388 - __main__ - INFO - Backup inicial realizado
+2025-05-07 20:20:29,389 - teleshare - ERROR - Erro crítico no TeleShare.run(): type object 'datetime.time' has no attribute 'time'
+2025-05-07 20:20:29,396 - session_storage - ERROR - Erro ao verificar backup: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:20:29,396 - session_storage - ERROR - Erro ao criar backup de redirecionamentos: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:20:29,397 - __main__ - INFO - Backup periódico concluído
+2025-05-07 20:20:29,397 - session_storage - ERROR - Erro ao recuperar mensagens agendadas: 'NoneType' object has no attribute 'startswith'
+2025-05-07 20:20:31,217 - telethon.network.mtprotosender - INFO - Disconnecting from 149.154.167.92:443/TcpFull...
+2025-05-07 20:20:31,219 - telethon.network.mtprotosender - INFO - Disconnection from 149.154.167.92:443/TcpFull complete!

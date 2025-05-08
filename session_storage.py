@@ -2,7 +2,7 @@ import os
 import json
 import logging
 import time
-import psycopg2
+import psycopg
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ class SessionStorage:
             db_url = self.db_url.replace('postgres://', 'postgresql://', 1)
         else:
             db_url = self.db_url
-        return psycopg2.connect(db_url, sslmode='require')
+        return psycopg.connect(db_url, sslmode='require')
 
     def init_db(self):
         try:
