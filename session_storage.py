@@ -7,6 +7,8 @@ from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
+# Atualizado em 08/05/2025 para forçar deploy
+
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
         self.backup_file = backup_file
