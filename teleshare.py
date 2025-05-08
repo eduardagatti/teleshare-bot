@@ -121,14 +121,16 @@ class TeleShare:
                 logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
                 for msg in scheduled:
                     phone = msg["phone_number"]
-                    logger.debug(f"Processando mensagem ID {msg['id']} para {phone}, tipo: {msg['schedule_type']}, daily_time: {msg['daily_time']}, tipo daily_time: {type(msg['daily_time'])}")
+                    logger.debug(f"Processando mensagem ID {msg['id']} para {phone}, tipo: {msg['schedule_type']}, schedule_time: {msg['schedule_time']}, daily_time: {msg['daily_time']}, tipo daily_time: {type(msg['daily_time'])}")
                     if phone not in self.clients:
                         logger.warning(f"Cliente para {phone} não está ativo. Pulando mensagem agendada ID {msg['id']}.")
                         continue
                     client = self.clients[phone]
                     should_send = False
                     if msg["schedule_type"] == "once" and msg["schedule_time"]:
-                        if now >= msg["schedule_time"] and now < msg["schedule_time"] + timedelta(minutes=1):
+                        time_diff = (now - msg["schedule_time"]).total_seconds() / 60.0
+                        logger.debug(f"Mensagem ID {msg['id']} tipo 'once', now: {now}, schedule_time: {msg['schedule_time']}, diferença: {time_diff} minutos")
+                        if 0 <= time_diff <= 5:  # Aumentado para 5 minutos
                             should_send = True
                     elif msg["schedule_type"] == "daily" and msg["daily_time"]:
                         if not hasattr(msg["daily_time"], 'hour') or not hasattr(msg["daily_time"], 'minute'):
@@ -136,7 +138,9 @@ class TeleShare:
                             continue
                         current_time = now.time()
                         scheduled_time = msg["daily_time"]
-                        if current_time.hour == scheduled_time.hour and current_time.minute == scheduled_time.minute:
+                        time_diff = (current_time.hour * 60 + current_time.minute) - (scheduled_time.hour * 60 + scheduled_time.minute)
+                        logger.debug(f"Mensagem ID {msg['id']} tipo 'daily', current_time: {current_time}, scheduled_time: {scheduled_time}, diferença: {time_diff} minutos")
+                        if abs(time_diff) <= 1:  # Janela de 1 minuto
                             should_send = True
                     if should_send:
                         for redir_id in msg["redirection_ids"]:
@@ -151,7 +155,7 @@ class TeleShare:
                                         Button.url(btn["text"], btn["url"])
                                         for btn in message_data.get("buttons", [])
                                     ]
-                                    if message_data["media"]:
+                                    if message_data.get("media"):
                                         sent_message = await client.send_file(
                                             int(dest_id),
                                             file=message_data["media"],
@@ -172,6 +176,8 @@ class TeleShare:
                         if msg["schedule_type"] == "once":
                             self.session_storage.delete_scheduled_message(msg["id"])
                             logger.info(f"Mensagem agendada ID {msg['id']} desativada após envio")
+                    else:
+                        logger.debug(f"Mensagem ID {msg['id']} não enviada (fora da janela de envio)")
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
             await asyncio.sleep(60)

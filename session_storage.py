@@ -4,11 +4,11 @@ import logging
 import time
 import psycopg2
 from urllib.parse import urlparse
-from datetime import datetime, time
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 07/05/2025 para corrigir conversão de daily_time e lidar com valores inteiros
+# Atualizado em 07/05/2025 para corrigir colisão de namespace e lidar com mensagens do tipo 'once'
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -199,20 +199,20 @@ class SessionStorage:
             conn = self.get_connection()
             cursor = conn.cursor()
             json_data = json.dumps(message_data, ensure_ascii=False)
-            # Converter daily_time para string no formato HH:MM:SS se for um objeto time
-            if daily_time and hasattr(daily_time, 'hour') and hasattr(daily_time, 'minute'):
-                daily_time_str = f"{daily_time.hour:02}:{daily_time.minute:02}:00"
-            elif isinstance(daily_time, str):
-                # Verificar se a string está no formato correto
-                try:
-                    datetime.strptime(daily_time, "%H:%M:%S")
-                    daily_time_str = daily_time
-                except ValueError:
-                    logger.error(f"Formato inválido para daily_time: {daily_time}")
-                    daily_time_str = None
-            else:
-                logger.error(f"daily_time inválido: {daily_time}")
-                daily_time_str = None
+            daily_time_str = None
+            if schedule_type == 'daily' and daily_time:
+                if hasattr(daily_time, 'hour') and hasattr(daily_time, 'minute'):
+                    daily_time_str = f"{daily_time.hour:02}:{daily_time.minute:02}:00"
+                elif isinstance(daily_time, str):
+                    try:
+                        datetime.strptime(daily_time, "%H:%M:%S")
+                        daily_time_str = daily_time
+                    except ValueError:
+                        logger.error(f"Formato inválido para daily_time: {daily_time}")
+                else:
+                    logger.error(f"daily_time inválido para tipo 'daily': {daily_time}")
+            elif schedule_type == 'once':
+                logger.debug(f"Salvando mensagem 'once' com schedule_time: {schedule_time}")
             cursor.execute(
                 """
                 INSERT INTO scheduled_messages (phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time)
@@ -254,27 +254,24 @@ class SessionStorage:
             scheduled = []
             for row in results:
                 daily_time = row[6]
-                logger.debug(f"Recuperando mensagem ID {row[0]} para {row[1]}, daily_time: {daily_time}, tipo: {type(daily_time)}")
-                # Converter daily_time para time se não for None
+                logger.debug(f"Recuperando mensagem ID {row[0]} para {row[1]}, schedule_type: {row[4]}, schedule_time: {row[5]}, daily_time: {daily_time}, tipo: {type(daily_time)}")
                 converted_daily_time = None
                 if daily_time is not None:
                     try:
                         if isinstance(daily_time, str):
-                            # Tenta converter string no formato HH:MM:SS ou HH:MM
                             try:
                                 converted_daily_time = datetime.strptime(daily_time, "%H:%M:%S").time()
                             except ValueError:
                                 converted_daily_time = datetime.strptime(daily_time, "%H:%M").time()
                         elif isinstance(daily_time, (int, float)):
-                            # Assume que é minutos desde a meia-noite
                             hours = int(daily_time // 60)
                             minutes = int(daily_time % 60)
                             if 0 <= hours <= 23 and 0 <= minutes <= 59:
-                                converted_daily_time = time(hours, minutes)
+                                converted_daily_time = datetime.time(hours, minutes)
                             else:
                                 logger.error(f"Valor inválido para daily_time (minutos fora do intervalo): {daily_time}")
                         elif hasattr(daily_time, 'hour') and hasattr(daily_time, 'minute'):
-                            converted_daily_time = time(daily_time.hour, daily_time.minute)
+                            converted_daily_time = datetime.time(daily_time.hour, daily_time.minute)
                         else:
                             logger.error(f"Formato desconhecido para daily_time em mensagem ID {row[0]}: {daily_time}")
                     except (ValueError, AttributeError) as e:
