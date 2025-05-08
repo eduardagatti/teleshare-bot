@@ -4,11 +4,11 @@ import logging
 import time
 import psycopg2
 from urllib.parse import urlparse
-from datetime import datetime
+from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 07/05/2025 para lidar robustamente com daily_time inválido e corrigir recuperação de mensagens
+# Atualizado em 07/05/2025 para salvar schedule_time como UTC e melhorar depuração de daily_time
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -212,6 +212,11 @@ class SessionStorage:
                 else:
                     logger.error(f"daily_time inválido para tipo 'daily': {daily_time}")
             elif schedule_type == 'once':
+                if schedule_time.tzinfo is None:
+                    logger.warning(f"schedule_time sem fuso horário para mensagem de {phone_number}. Assumindo UTC.")
+                    schedule_time = schedule_time.replace(tzinfo=timezone.utc)
+                else:
+                    schedule_time = schedule_time.astimezone(timezone.utc)
                 logger.debug(f"Salvando mensagem 'once' com schedule_time: {schedule_time}")
             cursor.execute(
                 """
@@ -254,7 +259,8 @@ class SessionStorage:
             scheduled = []
             for row in results:
                 daily_time = row[6]
-                logger.debug(f"Recuperando mensagem ID {row[0]} para {row[1]}, schedule_type: {row[4]}, schedule_time: {row[5]}, daily_time: {daily_time}, tipo: {type(daily_time)}")
+                schedule_time = row[5]
+                logger.debug(f"Recuperando mensagem ID {row[0]} para {row[1]}, schedule_type: {row[4]}, schedule_time: {schedule_time}, daily_time: {daily_time}, tipo daily_time: {type(daily_time)}")
                 converted_daily_time = None
                 if daily_time is not None and row[4] == 'daily':
                     try:
@@ -271,13 +277,15 @@ class SessionStorage:
                                 converted_daily_time = datetime.time(hours, minutes)
                             else:
                                 logger.error(f"Valor inválido para daily_time (minutos fora do intervalo 0-1439): {daily_time} em mensagem ID {row[0]}")
+                                continue
                         elif hasattr(daily_time, 'hour') and hasattr(daily_time, 'minute'):
                             converted_daily_time = datetime.time(daily_time.hour, daily_time.minute)
                         else:
                             logger.error(f"Formato desconhecido para daily_time em mensagem ID {row[0]}: {daily_time}, tipo: {type(daily_time)}")
+                            continue
                     except (ValueError, AttributeError, TypeError) as e:
                         logger.error(f"Erro ao converter daily_time para mensagem ID {row[0]} de {row[1]}: {e}")
-                        continue  # Ignora mensagens com daily_time inválido
+                        continue
                 scheduled.append({
                     "id": row[0],
                     "phone_number": row[1],

@@ -2,7 +2,7 @@ import logging
 import asyncio
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from telethon import TelegramClient, functions, Button
 from telethon.sessions import StringSession
 from utils.storage import Storage
@@ -116,7 +116,7 @@ class TeleShare:
     async def process_scheduled_messages(self):
         while True:
             try:
-                now = datetime.now()
+                now = datetime.now(timezone.utc)  # Usar UTC explicitamente
                 scheduled = self.session_storage.get_scheduled_messages()
                 logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
                 for msg in scheduled:
@@ -128,10 +128,22 @@ class TeleShare:
                     client = self.clients[phone]
                     should_send = False
                     if msg["schedule_type"] == "once" and msg["schedule_time"]:
-                        time_diff = (now - msg["schedule_time"]).total_seconds() / 60.0
-                        logger.debug(f"Mensagem ID {msg['id']} tipo 'once', now: {now}, schedule_time: {msg['schedule_time']}, diferença: {time_diff} minutos")
-                        if 0 <= time_diff <= 5:  # Janela de 5 minutos
+                        if msg["schedule_time"].tzinfo is None:
+                            logger.warning(f"schedule_time sem fuso horário para mensagem ID {msg['id']}. Assumindo UTC.")
+                            schedule_time = msg["schedule_time"].replace(tzinfo=timezone.utc)
+                        else:
+                            schedule_time = msg["schedule_time"].astimezone(timezone.utc)
+                        time_diff = (now - schedule_time).total_seconds() / 60.0
+                        logger.debug(f"Mensagem ID {msg['id']} tipo 'once', now: {now}, schedule_time: {schedule_time}, diferença: {time_diff} minutos")
+                        if 0 <= time_diff <= 15:  # Janela de 15 minutos
                             should_send = True
+                        elif time_diff > 15:
+                            logger.info(f"Mensagem ID {msg['id']} tipo 'once' expirada (diferença: {time_diff} minutos). Desativando.")
+                            self.session_storage.delete_scheduled_message(msg["id"])
+                            continue
+                        elif time_diff < 0:
+                            logger.debug(f"Mensagem ID {msg['id']} tipo 'once' ainda não está na janela de envio (diferença: {time_diff} minutos).")
+                            continue
                     elif msg["schedule_type"] == "daily" and msg["daily_time"]:
                         if not hasattr(msg["daily_time"], 'hour') or not hasattr(msg["daily_time"], 'minute'):
                             logger.error(f"daily_time não é um objeto time válido para mensagem ID {msg['id']}, phone {phone}: {msg['daily_time']}")
@@ -177,7 +189,7 @@ class TeleShare:
                             self.session_storage.delete_scheduled_message(msg["id"])
                             logger.info(f"Mensagem agendada ID {msg['id']} desativada após envio")
                     else:
-                        logger.debug(f"Mensagem ID {msg['id']} não enviada (fora da janela de envio)")
+                        logger.debug(f"Mensagem ID {msg['id']} não enviada (fora da janela de envio ou condições não atendidas)")
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
             await asyncio.sleep(60)
