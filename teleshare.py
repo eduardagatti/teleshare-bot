@@ -138,9 +138,9 @@ class TeleShare:
                         time_diff = (now - schedule_time).total_seconds() / 60.0
                         logger.debug(f"Mensagem ID {msg['id']} tipo 'once', now: {now}, schedule_time: {schedule_time}, "
                                      f"diferença: {time_diff} minutos")
-                        if 0 <= time_diff <= 15:
+                        if 0 <= time_diff <= 30:  # Janela de 30 minutos
                             should_send = True
-                        elif time_diff > 15:
+                        elif time_diff > 30:
                             logger.info(f"Mensagem ID {msg['id']} tipo 'once' expirada (diferença: {time_diff} minutos). Desativando.")
                             self.session_storage.delete_scheduled_message(msg["id"])
                             continue
@@ -199,7 +199,7 @@ class TeleShare:
                         logger.debug(f"Mensagem ID {msg['id']} não enviada (fora da janela de envio ou condições não atendidas)")
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
-            await asyncio.sleep(60)
+            await asyncio.sleep(30)  # Reduzido para 30 segundos para maior responsividade
 
     async def run(self):
         while True:

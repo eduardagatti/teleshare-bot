@@ -5,8 +5,10 @@ from telethon.tl import functions
 from utils.filters import validate_phone_number
 from handlers.messages import setup_message_handlers
 from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
-from datetime import datetime, time
+from datetime import datetime, time, timezone
 import json
+from dateutil.tz import gettz
+from dateutil.parser import parse
 
 logger = logging.getLogger(__name__)
 
@@ -365,24 +367,34 @@ async def setup_command_handlers(client, storage, teleshare):
                 if len(parts) < 2:
                     raise ValueError("Formato inválido")
                 schedule_type = parts[0]
-                time_str = parts[1]
                 if schedule_type == "once":
                     if len(parts) != 3:
                         raise ValueError("Formato inválido para agendamento único")
                     date_str = parts[1]
                     time_str = parts[2]
+                    # Parsear o horário no fuso BRT
+                    brt_tz = gettz("America/Sao_Paulo")
                     schedule_time = datetime.strptime(f"{date_str} {time_str}", "%d/%m/%Y %H:%M")
+                    if schedule_time.tzinfo is None:
+                        schedule_time = schedule_time.replace(tzinfo=brt_tz)
+                    # Converter para UTC
+                    schedule_time_utc = schedule_time.astimezone(timezone.utc)
                     state["schedule_type"] = "once"
-                    state["schedule_time"] = schedule_time
+                    state["schedule_time"] = schedule_time_utc
                     state["daily_time"] = None
+                    logger.debug(f"Agendando mensagem 'once' para {schedule_time} BRT ({schedule_time_utc} UTC)")
                 elif schedule_type == "daily":
+                    time_str = parts[1]
                     daily_time = datetime.strptime(time_str, "%H:%M").time()
                     state["schedule_type"] = "daily"
                     state["schedule_time"] = None
                     state["daily_time"] = daily_time
+                    logger.debug(f"Agendando mensagem 'daily' para {daily_time}")
                 else:
                     raise ValueError("Tipo de agendamento inválido")
                 await event.respond(
+                    f"Tipo de agendamento '{schedule_type}' salvo. Horário: "
+                    f"{'{}/{}:{} UTC'.format(schedule_time_utc.strftime('%d/%m/%Y %H:%M')) if schedule_type == 'once' else daily_time.strftime('%H:%M')}.\n\n"
                     "Envie a mensagem a ser agendada (texto, imagem, vídeo, etc.).\n"
                     "Para múltiplas mídias, envie-as em sequência e finalize com /done.\n"
                     "Você também pode adicionar uma legenda enviando texto antes das mídias."
@@ -432,7 +444,9 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["daily_time"]
                 )
                 if scheduled_id:
-                    await event.respond(f"Mensagem agendada com sucesso! ID: {scheduled_id}")
+                    time_str = (state["schedule_time"].strftime('%d/%m/%Y %H:%M UTC') if state["schedule_type"] == "once"
+                                else state["daily_time"].strftime('%H:%M'))
+                    await event.respond(f"Mensagem agendada com sucesso! ID: {scheduled_id}, Horário: {time_str}")
                 else:
                     await event.respond("Erro ao salvar mensagem agendada.")
                 del user_states[user_id]
