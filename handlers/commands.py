@@ -370,23 +370,26 @@ async def setup_command_handlers(client, storage, teleshare):
                 if len(parts) < 2:
                     raise ValueError("Formato inválido: falta data ou hora")
                 schedule_type = parts[0]
+                brt_tz = gettz("America/Sao_Paulo")
                 if schedule_type == "once":
                     if len(parts) != 3:
                         raise ValueError("Formato inválido para agendamento único. Use: once DD/MM/YYYY HH:MM (ex.: once 20/05/2025 14:00)")
                     date_str = parts[1]
                     time_str = parts[2]
                     # Parsear o horário no fuso BRT
-                    brt_tz = gettz("America/Sao_Paulo")
                     schedule_time = datetime.strptime(f"{date_str} {time_str}", "%d/%m/%Y %H:%M")
                     if schedule_time.tzinfo is None:
                         schedule_time = schedule_time.replace(tzinfo=brt_tz)
-                    # Converter para UTC
+                    # Converter para UTC para armazenamento
                     schedule_time_utc = schedule_time.astimezone(timezone.utc)
+                    # Converter de volta para BRT para exibição
+                    schedule_time_brt = schedule_time_utc.astimezone(brt_tz)
                     state["schedule_type"] = "once"
                     state["schedule_time"] = schedule_time_utc
                     state["daily_time"] = None
                     logger.debug(f"Agendando mensagem 'once' para {schedule_time} BRT ({schedule_time_utc} UTC)")
-                    time_display = schedule_time_utc.strftime('%d/%m/%Y %H:%M')
+                    time_display = schedule_time_brt.strftime('%d/%m/%Y %H:%M')
+                    time_zone_display = "BRT"
                 elif schedule_type == "daily":
                     if len(parts) != 2:
                         raise ValueError("Formato inválido para agendamento diário. Use: daily HH:MM (ex.: daily 15:00)")
@@ -397,10 +400,11 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["daily_time"] = daily_time
                     logger.debug(f"Agendando mensagem 'daily' para {daily_time}")
                     time_display = daily_time.strftime('%H:%M')
+                    time_zone_display = "BRT"
                 else:
                     raise ValueError("Tipo de agendamento inválido. Use 'once' ou 'daily'.")
                 await event.respond(
-                    f"Tipo de agendamento '{schedule_type}' salvo. Horário: {time_display}{' UTC' if schedule_type == 'once' else ''}.\n\n"
+                    f"Tipo de agendamento '{schedule_type}' salvo. Horário: {time_display} {time_zone_display}.\n\n"
                     "Envie a mensagem a ser agendada (texto, imagem, vídeo, etc.).\n"
                     "Para múltiplas mídias, envie-as em sequência e finalize com /done.\n"
                     "Você também pode adicionar uma legenda enviando texto antes das mídias."
@@ -452,8 +456,12 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["daily_time"]
                 )
                 if scheduled_id:
-                    time_str = (state["schedule_time"].strftime('%d/%m/%Y %H:%M UTC') if state["schedule_type"] == "once"
-                                else state["daily_time"].strftime('%H:%M'))
+                    brt_tz = gettz("America/Sao_Paulo")
+                    if state["schedule_type"] == "once":
+                        schedule_time_brt = state["schedule_time"].astimezone(brt_tz)
+                        time_str = schedule_time_brt.strftime('%d/%m/%Y %H:%M BRT')
+                    else:
+                        time_str = state["daily_time"].strftime('%H:%M BRT')
                     await event.respond(f"Mensagem agendada com sucesso! ID: {scheduled_id}, Horário: {time_str}")
                 else:
                     await event.respond("Erro ao salvar mensagem agendada.")
@@ -481,6 +489,40 @@ async def setup_command_handlers(client, storage, teleshare):
             "Use /help para ver a lista de comandos disponíveis."
             "⚠️ **Aviso**: Este bot não suporta mensagens com recursos do Telegram Premium (ex.: emojis animados, efeitos premium, etc.).\n"
         )
+
+    @client.on(events.NewMessage(pattern='/schedule_list'))
+    async def schedule_list_command(event):
+        user_id = event.sender_id
+        phone = None
+        for p, c in teleshare.clients.items():
+            if c.session.auth_key.key == client.session.auth_key.key:
+                phone = p
+                break
+        if not phone:
+            await event.respond("Você precisa estar conectado para listar mensagens agendadas. Use /connect para se conectar.")
+            return
+        scheduled = teleshare.session_storage.get_scheduled_messages(phone)
+        if not scheduled:
+            await event.respond("Nenhuma mensagem agendada encontrada.")
+            return
+        brt_tz = gettz("America/Sao_Paulo")
+        response = "Mensagens agendadas:\n\n"
+        for msg in scheduled:
+            time_str = ""
+            if msg["schedule_type"] == "once" and msg["schedule_time"]:
+                schedule_time_brt = msg["schedule_time"].astimezone(brt_tz)
+                time_str = schedule_time_brt.strftime('%d/%m/%Y %H:%M BRT')
+            elif msg["schedule_type"] == "daily" and msg["daily_time"]:
+                time_str = msg["daily_time"].strftime('%H:%M BRT')
+            response += (f"ID: {msg['id']}\n"
+                         f"Tipo: {msg['schedule_type']}\n"
+                         f"Horário: {time_str}\n"
+                         f"Redirecionamentos: {', '.join(msg['redirection_ids'])}\n"
+                         f"Texto: {msg['message_data'].get('text', '')}\n"
+                         f"Mídias: {len(msg['message_data'].get('media', []))}\n"
+                         f"Botões: {len(msg['message_data'].get('buttons', []))}\n"
+                         f"Ativa: {'Sim' if msg['active'] else 'Não'}\n\n")
+        await event.respond(response)
 
     @client.on(events.NewMessage(pattern='/help'))
     async def help_command(event):

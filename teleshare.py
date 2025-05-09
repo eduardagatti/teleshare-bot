@@ -9,10 +9,11 @@ from utils.storage import Storage
 from handlers.messages import setup_message_handlers
 from handlers.commands import setup_command_handlers
 from session_storage import SessionStorage
+from dateutil.tz import gettz
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 09/05/2025 para corrigir o processamento de mensagens agendadas
+# Atualizado em 09/05/2025 para corrigir processamento de mensagens daily em BRT
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -116,57 +117,62 @@ class TeleShare:
             return False
 
     async def process_scheduled_messages(self):
+        brt_tz = gettz("America/Sao_Paulo")
         while True:
             try:
-                now = datetime.now(timezone.utc)
+                now_utc = datetime.now(timezone.utc)
+                now_brt = now_utc.astimezone(brt_tz)
                 scheduled = self.session_storage.get_scheduled_messages()
                 logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
                 for msg in scheduled:
                     phone = msg["phone_number"]
-                    logger.debug(f"Processando mensagem ID {msg['id']} para {phone}, tipo: {msg['schedule_type']}, "
+                    msg_id = msg["id"]
+                    logger.debug(f"Processando mensagem ID {msg_id} para {phone}, tipo: {msg['schedule_type']}, "
                                  f"schedule_time: {msg['schedule_time']}, daily_time: {msg['daily_time']}, "
                                  f"tipo daily_time: {type(msg['daily_time'])}, active: {msg['active']}")
                     if phone not in self.clients:
-                        logger.warning(f"Cliente para {phone} não está ativo. Pulando mensagem agendada ID {msg['id']}.")
+                        logger.warning(f"Cliente para {phone} não está ativo. Pulando mensagem agendada ID {msg_id}.")
                         continue
                     client = self.clients[phone]
                     should_send = False
                     if msg["schedule_type"] == "once" and msg["schedule_time"]:
                         if msg["schedule_time"].tzinfo is None:
-                            logger.warning(f"schedule_time sem fuso horário para mensagem ID {msg['id']}. Assumindo UTC.")
+                            logger.warning(f"schedule_time sem fuso horário para mensagem ID {msg_id}. Assumindo UTC.")
                             schedule_time = msg["schedule_time"].replace(tzinfo=timezone.utc)
                         else:
                             schedule_time = msg["schedule_time"].astimezone(timezone.utc)
-                        time_diff = (now - schedule_time).total_seconds() / 60.0
-                        logger.debug(f"Mensagem ID {msg['id']} tipo 'once', now: {now}, schedule_time: {schedule_time}, "
+                        time_diff = (now_utc - schedule_time).total_seconds() / 60.0
+                        logger.debug(f"Mensagem ID {msg_id} tipo 'once', now_utc: {now_utc}, schedule_time: {schedule_time}, "
                                      f"diferença: {time_diff} minutos")
                         if 0 <= time_diff <= 30:  # Janela de 30 minutos
                             should_send = True
+                            logger.info(f"Mensagem ID {msg_id} pronta para envio (diferença: {time_diff} minutos).")
                         elif time_diff > 30:
-                            logger.info(f"Mensagem ID {msg['id']} tipo 'once' expirada (diferença: {time_diff} minutos). Desativando.")
-                            self.session_storage.delete_scheduled_message(msg["id"])
+                            logger.info(f"Mensagem ID {msg_id} tipo 'once' expirada (diferença: {time_diff} minutos). Desativando.")
+                            self.session_storage.delete_scheduled_message(msg_id)
                             continue
                         elif time_diff < 0:
-                            logger.debug(f"Mensagem ID {msg['id']} tipo 'once' ainda não está na janela de envio "
+                            logger.debug(f"Mensagem ID {msg_id} tipo 'once' ainda não está na janela de envio "
                                          f"(diferença: {time_diff} minutos).")
                             continue
                     elif msg["schedule_type"] == "daily" and msg["daily_time"]:
                         if not hasattr(msg["daily_time"], 'hour') or not hasattr(msg["daily_time"], 'minute'):
-                            logger.error(f"daily_time não é um objeto time válido para mensagem ID {msg['id']}, "
+                            logger.error(f"daily_time não é um objeto time válido para mensagem ID {msg_id}, "
                                          f"phone {phone}: {msg['daily_time']}")
                             continue
-                        current_time = now.time()
+                        # Comparar com o horário atual em BRT
+                        current_time_brt = now_brt.time()
                         scheduled_time = msg["daily_time"]
-                        # Calcular diferença em minutos
-                        now_minutes = current_time.hour * 60 + current_time.minute
+                        now_minutes = current_time_brt.hour * 60 + current_time_brt.minute
                         scheduled_minutes = scheduled_time.hour * 60 + scheduled_time.minute
                         time_diff = now_minutes - scheduled_minutes
-                        logger.debug(f"Mensagem ID {msg['id']} tipo 'daily', current_time: {current_time}, "
+                        logger.debug(f"Mensagem ID {msg_id} tipo 'daily', current_time_brt: {current_time_brt}, "
                                      f"scheduled_time: {scheduled_time}, diferença: {time_diff} minutos")
                         if 0 <= time_diff <= 30:  # Janela de 30 minutos
                             should_send = True
+                            logger.info(f"Mensagem ID {msg_id} pronta para envio (diferença: {time_diff} minutos).")
                         else:
-                            logger.debug(f"Mensagem ID {msg['id']} tipo 'daily' fora da janela de envio "
+                            logger.debug(f"Mensagem ID {msg_id} tipo 'daily' fora da janela de envio "
                                          f"(diferença: {time_diff} minutos).")
                             continue
                     if should_send:
@@ -190,30 +196,29 @@ class TeleShare:
                                             buttons=buttons if buttons else None,
                                             album=len(message_data["media"]) > 1
                                         )
-                                        logger.info(f"Mensagem agendada ID {msg['id']} enviada para {dest_id} via {redir_id}")
+                                        logger.info(f"Mensagem agendada ID {msg_id} enviada para {dest_id} via {redir_id}")
                                     else:
                                         sent_message = await client.send_message(
                                             int(dest_id),
                                             message_data["text"],
                                             buttons=buttons if buttons else None
                                         )
-                                        logger.info(f"Mensagem agendada ID {msg['id']} enviada para {dest_id} via {redir_id}")
+                                        logger.info(f"Mensagem agendada ID {msg_id} enviada para {dest_id} via {redir_id}")
                                 except Exception as e:
-                                    logger.error(f"Erro ao enviar mensagem agendada ID {msg['id']} para {dest_id}: {e}")
+                                    logger.error(f"Erro ao enviar mensagem agendada ID {msg_id} para {dest_id}: {e}")
                         if msg["schedule_type"] == "once":
-                            self.session_storage.delete_scheduled_message(msg["id"])
-                            logger.info(f"Mensagem agendada ID {msg['id']} desativada após envio")
+                            self.session_storage.delete_scheduled_message(msg_id)
+                            logger.info(f"Mensagem agendada ID {msg_id} desativada após envio")
                     else:
-                        logger.debug(f"Mensagem ID {msg['id']} não enviada (fora da janela de envio ou condições não atendidas)")
+                        logger.debug(f"Mensagem ID {msg_id} não enviada (fora da janela de envio ou condições não atendidas)")
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
-            await asyncio.sleep(30)  # Mantido em 30 segundos para responsividade
+            await asyncio.sleep(30)
 
     async def run(self):
         while True:
             try:
                 await self.start_all_clients()
-                # Iniciar o processamento de mensagens agendadas como uma tarefa assíncrona
                 asyncio.create_task(self.process_scheduled_messages())
                 last_save_time = 0
                 save_interval = 300
