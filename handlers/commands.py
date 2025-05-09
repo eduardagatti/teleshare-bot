@@ -166,7 +166,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 if len(parts) != 2:
                     raise ValueError("Formato inválido")
                 sources = [s.strip() for s in parts[0].split(',')]
-                destinations = [d.strip() for d in parts[1].split(',')]
+                destinations = [d.strip() for s in parts[1].split(',')]
                 corrected_sources = [f"-{s}" if not s.startswith('-') and s.isdigit() else s for s in sources]
                 corrected_destinations = [f"-{d}" if not d.startswith('-') and d.isdigit() else d for d in destinations]
                 for s in corrected_sources:
@@ -363,13 +363,16 @@ async def setup_command_handlers(client, storage, teleshare):
 
         if state["state"] == "waiting_schedule_type":
             try:
+                # Remover separadores extras como '|' e espaços adicionais
+                message = message.strip().replace('|', '')
                 parts = message.lower().split()
+                logger.debug(f"Processando mensagem: '{message}', partes: {parts}")
                 if len(parts) < 2:
-                    raise ValueError("Formato inválido")
+                    raise ValueError("Formato inválido: falta data ou hora")
                 schedule_type = parts[0]
                 if schedule_type == "once":
                     if len(parts) != 3:
-                        raise ValueError("Formato inválido para agendamento único")
+                        raise ValueError("Formato inválido para agendamento único. Use: once DD/MM/YYYY HH:MM (ex.: once 20/05/2025 14:00)")
                     date_str = parts[1]
                     time_str = parts[2]
                     # Parsear o horário no fuso BRT
@@ -384,6 +387,8 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["daily_time"] = None
                     logger.debug(f"Agendando mensagem 'once' para {schedule_time} BRT ({schedule_time_utc} UTC)")
                 elif schedule_type == "daily":
+                    if len(parts) != 2:
+                        raise ValueError("Formato inválido para agendamento diário. Use: daily HH:MM (ex.: daily 15:00)")
                     time_str = parts[1]
                     daily_time = datetime.strptime(time_str, "%H:%M").time()
                     state["schedule_type"] = "daily"
@@ -391,7 +396,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["daily_time"] = daily_time
                     logger.debug(f"Agendando mensagem 'daily' para {daily_time}")
                 else:
-                    raise ValueError("Tipo de agendamento inválido")
+                    raise ValueError("Tipo de agendamento inválido. Use 'once' ou 'daily'.")
                 await event.respond(
                     f"Tipo de agendamento '{schedule_type}' salvo. Horário: "
                     f"{'{}/{}:{} UTC'.format(schedule_time_utc.strftime('%d/%m/%Y %H:%M')) if schedule_type == 'once' else daily_time.strftime('%H:%M')}.\n\n"
@@ -402,11 +407,13 @@ async def setup_command_handlers(client, storage, teleshare):
                 user_states[user_id]["state"] = "waiting_schedule_message"
                 user_states[user_id]["message_data"] = {"text": "", "media": [], "buttons": []}
             except Exception as e:
+                logger.error(f"Erro ao processar tipo de agendamento: {str(e)}")
                 await event.respond(
                     f"Erro ao processar tipo de agendamento: {str(e)}\n\n"
                     "Formato esperado:\n"
                     "- once DD/MM/YYYY HH:MM (ex.: once 20/05/2025 14:00)\n"
-                    "- daily HH:MM (ex.: daily 15:00)"
+                    "- daily HH:MM (ex.: daily 15:00)\n"
+                    "Evite usar separadores adicionais como '|'"
                 )
             return
 
