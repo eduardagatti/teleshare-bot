@@ -2,7 +2,7 @@ import logging
 import asyncio
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from telethon import TelegramClient, functions, Button
 from telethon.sessions import StringSession
 from utils.storage import Storage
@@ -13,7 +13,7 @@ from dateutil.tz import gettz
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 09/05/2025 para corrigir processamento de mensagens daily em BRT
+# Atualizado em 09/05/2025 para usar fuso horário de Rondônia (America/Porto_Velho)
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -117,11 +117,11 @@ class TeleShare:
             return False
 
     async def process_scheduled_messages(self):
-        brt_tz = gettz("America/Sao_Paulo")
+        rondonia_tz = gettz("America/Porto_Velho")  # Ajustado para Rondônia (UTC-4)
         while True:
             try:
                 now_utc = datetime.now(timezone.utc)
-                now_brt = now_utc.astimezone(brt_tz)
+                now_rondonia = now_utc.astimezone(rondonia_tz)
                 scheduled = self.session_storage.get_scheduled_messages()
                 logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
                 for msg in scheduled:
@@ -129,7 +129,7 @@ class TeleShare:
                     msg_id = msg["id"]
                     logger.debug(f"Processando mensagem ID {msg_id} para {phone}, tipo: {msg['schedule_type']}, "
                                  f"schedule_time: {msg['schedule_time']}, daily_time: {msg['daily_time']}, "
-                                 f"tipo daily_time: {type(msg['daily_time'])}, active: {msg['active']}")
+                                 f"last_sent: {msg['last_sent']}, active: {msg['active']}")
                     if phone not in self.clients:
                         logger.warning(f"Cliente para {phone} não está ativo. Pulando mensagem agendada ID {msg_id}.")
                         continue
@@ -141,12 +141,13 @@ class TeleShare:
                             schedule_time = msg["schedule_time"].replace(tzinfo=timezone.utc)
                         else:
                             schedule_time = msg["schedule_time"].astimezone(timezone.utc)
+                        schedule_time_rondonia = schedule_time.astimezone(rondonia_tz)
                         time_diff = (now_utc - schedule_time).total_seconds() / 60.0
-                        logger.debug(f"Mensagem ID {msg_id} tipo 'once', now_utc: {now_utc}, schedule_time: {schedule_time}, "
-                                     f"diferença: {time_diff} minutos")
+                        logger.debug(f"Mensagem ID {msg_id} tipo 'once', now_utc: {now_utc}, schedule_time: {schedule_time} (UTC), "
+                                     f"schedule_time_rondonia: {schedule_time_rondonia.strftime('%Y-%m-%d %H:%M:%S %Z')}, diferença: {time_diff} minutos")
                         if 0 <= time_diff <= 30:  # Janela de 30 minutos
                             should_send = True
-                            logger.info(f"Mensagem ID {msg_id} pronta para envio (diferença: {time_diff} minutos).")
+                            logger.info(f"Mensagem ID {msg_id} pronta para envio às {schedule_time_rondonia.strftime('%H:%M:%S Rondônia (UTC-4)')} (diferença: {time_diff} minutos).")
                         elif time_diff > 30:
                             logger.info(f"Mensagem ID {msg_id} tipo 'once' expirada (diferença: {time_diff} minutos). Desativando.")
                             self.session_storage.delete_scheduled_message(msg_id)
@@ -160,20 +161,32 @@ class TeleShare:
                             logger.error(f"daily_time não é um objeto time válido para mensagem ID {msg_id}, "
                                          f"phone {phone}: {msg['daily_time']}")
                             continue
-                        # Comparar com o horário atual em BRT
-                        current_time_brt = now_brt.time()
+                        # Comparar com o horário atual em Rondônia
+                        current_time_rondonia = now_rondonia.time()
                         scheduled_time = msg["daily_time"]
-                        now_minutes = current_time_brt.hour * 60 + current_time_brt.minute
+                        now_minutes = current_time_rondonia.hour * 60 + current_time_rondonia.minute
                         scheduled_minutes = scheduled_time.hour * 60 + scheduled_time.minute
                         time_diff = now_minutes - scheduled_minutes
-                        logger.debug(f"Mensagem ID {msg_id} tipo 'daily', current_time_brt: {current_time_brt}, "
-                                     f"scheduled_time: {scheduled_time}, diferença: {time_diff} minutos")
-                        if 0 <= time_diff <= 30:  # Janela de 30 minutos
+                        # Verificar se já foi enviada hoje
+                        last_sent = msg["last_sent"]
+                        sent_today = False
+                        if last_sent:
+                            last_sent_rondonia = last_sent.astimezone(rondonia_tz)
+                            now_date_rondonia = now_rondonia.date()
+                            last_sent_date_rondonia = last_sent_rondonia.date()
+                            sent_today = (now_date_rondonia == last_sent_date_rondonia)
+                        logger.debug(f"Mensagem ID {msg_id} tipo 'daily', current_time_rondonia: {current_time_rondonia}, "
+                                     f"scheduled_time: {scheduled_time}, diferença: {time_diff} minutos, "
+                                     f"last_sent: {last_sent}, sent_today: {sent_today}")
+                        if 0 <= time_diff <= 30 and not sent_today:  # Janela de 30 minutos e não enviada hoje
                             should_send = True
                             logger.info(f"Mensagem ID {msg_id} pronta para envio (diferença: {time_diff} minutos).")
                         else:
-                            logger.debug(f"Mensagem ID {msg_id} tipo 'daily' fora da janela de envio "
-                                         f"(diferença: {time_diff} minutos).")
+                            if sent_today:
+                                logger.debug(f"Mensagem ID {msg_id} tipo 'daily' já foi enviada hoje às {last_sent_rondonia.strftime('%H:%M:%S Rondônia (UTC-4)')}.")
+                            else:
+                                logger.debug(f"Mensagem ID {msg_id} tipo 'daily' fora da janela de envio "
+                                             f"(diferença: {time_diff} minutos).")
                             continue
                     if should_send:
                         for redir_id in msg["redirection_ids"]:
@@ -206,11 +219,16 @@ class TeleShare:
                                         logger.info(f"Mensagem agendada ID {msg_id} enviada para {dest_id} via {redir_id}")
                                 except Exception as e:
                                     logger.error(f"Erro ao enviar mensagem agendada ID {msg_id} para {dest_id}: {e}")
+                        # Atualizar last_sent para mensagens daily
+                        if msg["schedule_type"] == "daily":
+                            self.session_storage.update_last_sent(msg_id, now_utc)
+                            logger.info(f"Atualizado last_sent para mensagem ID {msg_id}")
+                        # Desativar mensagens once após o envio
                         if msg["schedule_type"] == "once":
                             self.session_storage.delete_scheduled_message(msg_id)
                             logger.info(f"Mensagem agendada ID {msg_id} desativada após envio")
                     else:
-                        logger.debug(f"Mensagem ID {msg_id} não enviada (fora da janela de envio ou condições não atendidas)")
+                        logger.debug(f"Mensagem ID {msg_id} não enviada (fora da janela de envio ou já enviada hoje)")
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
             await asyncio.sleep(30)

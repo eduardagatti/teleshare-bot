@@ -370,26 +370,26 @@ async def setup_command_handlers(client, storage, teleshare):
                 if len(parts) < 2:
                     raise ValueError("Formato inválido: falta data ou hora")
                 schedule_type = parts[0]
-                brt_tz = gettz("America/Sao_Paulo")
+                rondonia_tz = gettz("America/Porto_Velho")  # Ajustado para Rondônia (UTC-4)
                 if schedule_type == "once":
                     if len(parts) != 3:
                         raise ValueError("Formato inválido para agendamento único. Use: once DD/MM/YYYY HH:MM (ex.: once 20/05/2025 14:00)")
                     date_str = parts[1]
                     time_str = parts[2]
-                    # Parsear o horário no fuso BRT
+                    # Parsear o horário no fuso de Rondônia
                     schedule_time = datetime.strptime(f"{date_str} {time_str}", "%d/%m/%Y %H:%M")
                     if schedule_time.tzinfo is None:
-                        schedule_time = schedule_time.replace(tzinfo=brt_tz)
+                        schedule_time = schedule_time.replace(tzinfo=rondonia_tz)
                     # Converter para UTC para armazenamento
                     schedule_time_utc = schedule_time.astimezone(timezone.utc)
-                    # Converter de volta para BRT para exibição
-                    schedule_time_brt = schedule_time_utc.astimezone(brt_tz)
+                    # Converter de volta para Rondônia para exibição
+                    schedule_time_rondonia = schedule_time_utc.astimezone(rondonia_tz)
                     state["schedule_type"] = "once"
                     state["schedule_time"] = schedule_time_utc
                     state["daily_time"] = None
-                    logger.debug(f"Agendando mensagem 'once' para {schedule_time} BRT ({schedule_time_utc} UTC)")
-                    time_display = schedule_time_brt.strftime('%d/%m/%Y %H:%M')
-                    time_zone_display = "BRT"
+                    logger.debug(f"Agendando mensagem 'once' para {schedule_time} Rondônia ({schedule_time_utc} UTC)")
+                    time_display = schedule_time_rondonia.strftime('%d/%m/%Y %H:%M')
+                    time_zone_display = "Rondônia (UTC-4)"
                 elif schedule_type == "daily":
                     if len(parts) != 2:
                         raise ValueError("Formato inválido para agendamento diário. Use: daily HH:MM (ex.: daily 15:00)")
@@ -400,7 +400,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["daily_time"] = daily_time
                     logger.debug(f"Agendando mensagem 'daily' para {daily_time}")
                     time_display = daily_time.strftime('%H:%M')
-                    time_zone_display = "BRT"
+                    time_zone_display = "Rondônia (UTC-4)"
                 else:
                     raise ValueError("Tipo de agendamento inválido. Use 'once' ou 'daily'.")
                 await event.respond(
@@ -456,12 +456,12 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["daily_time"]
                 )
                 if scheduled_id:
-                    brt_tz = gettz("America/Sao_Paulo")
+                    rondonia_tz = gettz("America/Porto_Velho")  # Ajustado para Rondônia
                     if state["schedule_type"] == "once":
-                        schedule_time_brt = state["schedule_time"].astimezone(brt_tz)
-                        time_str = schedule_time_brt.strftime('%d/%m/%Y %H:%M BRT')
+                        schedule_time_rondonia = state["schedule_time"].astimezone(rondonia_tz)
+                        time_str = schedule_time_rondonia.strftime('%d/%m/%Y %H:%M Rondônia (UTC-4)')
                     else:
-                        time_str = state["daily_time"].strftime('%H:%M BRT')
+                        time_str = state["daily_time"].strftime('%H:%M Rondônia (UTC-4)')
                     await event.respond(f"Mensagem agendada com sucesso! ID: {scheduled_id}, Horário: {time_str}")
                 else:
                     await event.respond("Erro ao salvar mensagem agendada.")
@@ -505,15 +505,15 @@ async def setup_command_handlers(client, storage, teleshare):
         if not scheduled:
             await event.respond("Nenhuma mensagem agendada encontrada.")
             return
-        brt_tz = gettz("America/Sao_Paulo")
+        rondonia_tz = gettz("America/Porto_Velho")  # Ajustado para Rondônia
         response = "Mensagens agendadas:\n\n"
         for msg in scheduled:
             time_str = ""
             if msg["schedule_type"] == "once" and msg["schedule_time"]:
-                schedule_time_brt = msg["schedule_time"].astimezone(brt_tz)
-                time_str = schedule_time_brt.strftime('%d/%m/%Y %H:%M BRT')
+                schedule_time_rondonia = msg["schedule_time"].astimezone(rondonia_tz)
+                time_str = schedule_time_rondonia.strftime('%d/%m/%Y %H:%M Rondônia (UTC-4)')
             elif msg["schedule_type"] == "daily" and msg["daily_time"]:
-                time_str = msg["daily_time"].strftime('%H:%M BRT')
+                time_str = msg["daily_time"].strftime('%H:%M Rondônia (UTC-4)')
             response += (f"ID: {msg['id']}\n"
                          f"Tipo: {msg['schedule_type']}\n"
                          f"Horário: {time_str}\n"
