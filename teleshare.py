@@ -2,7 +2,7 @@ import logging
 import asyncio
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from telethon import TelegramClient, functions, Button
 from telethon.sessions import StringSession
 from utils.storage import Storage
@@ -11,6 +11,8 @@ from handlers.commands import setup_command_handlers
 from session_storage import SessionStorage
 
 logger = logging.getLogger(__name__)
+
+# Atualizado em 09/05/2025 para corrigir o processamento de mensagens agendadas
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -155,12 +157,18 @@ class TeleShare:
                             continue
                         current_time = now.time()
                         scheduled_time = msg["daily_time"]
-                        time_diff = (current_time.hour * 60 + current_time.minute) - \
-                                    (scheduled_time.hour * 60 + scheduled_time.minute)
+                        # Calcular diferença em minutos
+                        now_minutes = current_time.hour * 60 + current_time.minute
+                        scheduled_minutes = scheduled_time.hour * 60 + scheduled_time.minute
+                        time_diff = now_minutes - scheduled_minutes
                         logger.debug(f"Mensagem ID {msg['id']} tipo 'daily', current_time: {current_time}, "
                                      f"scheduled_time: {scheduled_time}, diferença: {time_diff} minutos")
-                        if abs(time_diff) <= 1:
+                        if 0 <= time_diff <= 30:  # Janela de 30 minutos
                             should_send = True
+                        else:
+                            logger.debug(f"Mensagem ID {msg['id']} tipo 'daily' fora da janela de envio "
+                                         f"(diferença: {time_diff} minutos).")
+                            continue
                     if should_send:
                         for redir_id in msg["redirection_ids"]:
                             redirection = self.storage.get_redirection(phone, redir_id)
@@ -199,12 +207,13 @@ class TeleShare:
                         logger.debug(f"Mensagem ID {msg['id']} não enviada (fora da janela de envio ou condições não atendidas)")
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
-            await asyncio.sleep(30)  # Reduzido para 30 segundos para maior responsividade
+            await asyncio.sleep(30)  # Mantido em 30 segundos para responsividade
 
     async def run(self):
         while True:
             try:
                 await self.start_all_clients()
+                # Iniciar o processamento de mensagens agendadas como uma tarefa assíncrona
                 asyncio.create_task(self.process_scheduled_messages())
                 last_save_time = 0
                 save_interval = 300

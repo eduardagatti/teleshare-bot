@@ -386,6 +386,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["schedule_time"] = schedule_time_utc
                     state["daily_time"] = None
                     logger.debug(f"Agendando mensagem 'once' para {schedule_time} BRT ({schedule_time_utc} UTC)")
+                    time_display = schedule_time_utc.strftime('%d/%m/%Y %H:%M')
                 elif schedule_type == "daily":
                     if len(parts) != 2:
                         raise ValueError("Formato inválido para agendamento diário. Use: daily HH:MM (ex.: daily 15:00)")
@@ -395,11 +396,11 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["schedule_time"] = None
                     state["daily_time"] = daily_time
                     logger.debug(f"Agendando mensagem 'daily' para {daily_time}")
+                    time_display = daily_time.strftime('%H:%M')
                 else:
                     raise ValueError("Tipo de agendamento inválido. Use 'once' ou 'daily'.")
                 await event.respond(
-                    f"Tipo de agendamento '{schedule_type}' salvo. Horário: "
-                    f"{'{}/{}:{} UTC'.format(schedule_time_utc.strftime('%d/%m/%Y %H:%M')) if schedule_type == 'once' else daily_time.strftime('%H:%M')}.\n\n"
+                    f"Tipo de agendamento '{schedule_type}' salvo. Horário: {time_display}{' UTC' if schedule_type == 'once' else ''}.\n\n"
                     "Envie a mensagem a ser agendada (texto, imagem, vídeo, etc.).\n"
                     "Para múltiplas mídias, envie-as em sequência e finalize com /done.\n"
                     "Você também pode adicionar uma legenda enviando texto antes das mídias."

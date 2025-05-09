@@ -8,7 +8,7 @@ from datetime import datetime, timezone, time
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 09/05/2025 para corrigir conversão de daily_time
+# Atualizado em 09/05/2025 para corrigir erro de conversão de daily_time e save_session
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -72,9 +72,9 @@ class SessionStorage:
                         phone_number TEXT NOT NULL,
                         redirection_ids TEXT[] NOT NULL,
                         message_data JSONB NOT NULL,
-                        schedule_type TEXT NOT NULL, -- 'once' or 'daily'
-                        schedule_time TIMESTAMP, -- for 'once'
-                        daily_time INTEGER, -- for 'daily', in minutes since midnight
+                        schedule_type TEXT NOT NULL,
+                        schedule_time TIMESTAMP,
+                        daily_time INTEGER,
                         active BOOLEAN DEFAULT TRUE,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
@@ -267,7 +267,7 @@ class SessionStorage:
                             if 0 <= total_minutes <= 1439:
                                 hours = total_minutes // 60
                                 minutes = total_minutes % 60
-                                converted_daily_time = time(hours, minutes)
+                                converted_daily_time = time(hour=hours, minute=minutes)
                                 logger.debug(f"Convertido daily_time {daily_time} minutos para {converted_daily_time}")
                             else:
                                 logger.error(f"Valor inválido para daily_time (minutos fora do intervalo 0-1439): {daily_time} em mensagem ID {row[0]}")
