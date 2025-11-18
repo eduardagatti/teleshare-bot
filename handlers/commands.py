@@ -167,7 +167,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 if len(parts) != 2:
                     raise ValueError("Formato inválido")
                 sources = [s.strip() for s in parts[0].split(',')]
-                destinations = [d.strip() for s in parts[1].split(',')]
+                destinations = [d.strip() for d in parts[1].split(',')]
                 corrected_sources = [f"-{s}" if not s.startswith('-') and s.isdigit() else s for s in sources]
                 corrected_destinations = [f"-{d}" if not d.startswith('-') and d.isdigit() else d for d in destinations]
                 for s in corrected_sources:
