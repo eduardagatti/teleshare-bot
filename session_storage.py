@@ -69,17 +69,17 @@ class SessionStorage:
                     ''')
                     cursor.execute('''
                     CREATE TABLE IF NOT EXISTS scheduled_messages (
-                        id SERIAL PRIMARY KEY,
-                        phone_number TEXT NOT NULL,
-                        redirection_ids TEXT[] NOT NULL,
-                        message_data JSONB NOT NULL,
-                        schedule_type TEXT NOT NULL,
-                        schedule_time TIMESTAMP,
-                        daily_time INTEGER,
-                        last_sent TIMESTAMP,
-                        active BOOLEAN DEFAULT TRUE,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                    )
+                        id SERIAL PRIMARY KEY,
+                        phone_number TEXT NOT NULL,
+                        redirection_ids TEXT[] NOT NULL,
+                        message_data JSONB NOT NULL,
+                        schedule_type TEXT NOT NULL,
+                        schedule_time TIMESTAMP,
+                        daily_time INTEGER,
+                        last_sent TIMESTAMP,
+                        active BOOLEAN DEFAULT TRUE,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
                     ''')
                     conn.commit()
                     conn.close()
@@ -243,7 +243,7 @@ class SessionStorage:
                 cursor.execute(
                     """
                     SELECT id, phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time, active, last_sent
-                    FROM scheduled_messages WHERE phone_number = %s AND active = TRUE
+                    FROM scheduled_messages WHERE phone_number = %s AND active = TRUE
                     """,
                     (phone_number,)
                 )
