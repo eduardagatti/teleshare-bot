@@ -2,7 +2,7 @@
 import os
 import json
 import logging
-import time
+import time as time_module
 import psycopg2
 from urllib.parse import urlparse
 from datetime import datetime, timezone, time
@@ -76,7 +76,7 @@ class SessionStorage:
                         schedule_type TEXT NOT NULL,
                         schedule_time TIMESTAMP,
                         daily_time INTEGER,
-                        last_sent TIMESTAMP, 
+                        last_sent TIMESTAMP,
                         active BOOLEAN DEFAULT TRUE,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
@@ -88,7 +88,7 @@ class SessionStorage:
                 except Exception as inner_e:
                     logger.error(f"Tentativa {attempt+1}/{max_retries} falhou: {inner_e}")
                     if attempt < max_retries - 1:
-                        time.sleep(2)
+                        time_module.sleep(2)
             raise Exception(f"Falha após {max_retries} tentativas de conexão")
         except Exception as e:
             logger.error(f"Erro crítico ao inicializar banco de dados PostgreSQL: {e}")
@@ -96,7 +96,7 @@ class SessionStorage:
 
     def save_session(self, phone_number, session_string):
         try:
-            current_time = int(time.time())
+            current_time = int(time_module.time())
             conn = self.get_connection()
             cursor = conn.cursor()
             cursor.execute("SELECT 1 FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
