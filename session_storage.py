@@ -1,4 +1,4 @@
-#session_storage.py
+# session_storage.py
 import os
 import json
 import logging
@@ -8,8 +8,6 @@ from urllib.parse import urlparse
 from datetime import datetime, timezone, time
 
 logger = logging.getLogger(__name__)
-
-# Atualizado em 09/05/2025 para corrigir erro de conversão de daily_time e save_session
 
 class SessionStorage:
     def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
@@ -67,6 +65,7 @@ class SessionStorage:
                         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                     ''')
+                    # Tabela corrigida e limpa
                     cursor.execute('''
                     CREATE TABLE IF NOT EXISTS scheduled_messages (
                         id SERIAL PRIMARY KEY,
@@ -260,7 +259,7 @@ class SessionStorage:
             for row in results:
                 daily_time = row[6]
                 schedule_time = row[5]
-                logger.debug(f"Recuperando mensagem ID {row[0]} para {row[1]}, schedule_type: {row[4]}, schedule_time: {schedule_time}, daily_time: {daily_time}, tipo daily_time: {type(daily_time)}, active: {row[7]}")
+                # logger.debug removido para limpar logs, ou mantenha se preferir
                 converted_daily_time = None
                 if daily_time is not None and row[4] == 'daily':
                     try:
@@ -270,15 +269,13 @@ class SessionStorage:
                                 hours = total_minutes // 60
                                 minutes = total_minutes % 60
                                 converted_daily_time = time(hour=hours, minute=minutes)
-                                logger.debug(f"Convertido daily_time {daily_time} minutos para {converted_daily_time}")
                             else:
-                                logger.error(f"Valor inválido para daily_time (minutos fora do intervalo 0-1439): {daily_time} em mensagem ID {row[0]}")
+                                logger.error(f"Valor inválido para daily_time: {daily_time}")
                                 continue
                         else:
-                            logger.error(f"Formato inesperado para daily_time em mensagem ID {row[0]}: {daily_time}, tipo: {type(daily_time)}")
                             continue
-                    except (ValueError, AttributeError, TypeError) as e:
-                        logger.error(f"Erro ao converter daily_time para mensagem ID {row[0]} de {row[1]}: {e}")
+                    except Exception as e:
+                        logger.error(f"Erro ao converter daily_time: {e}")
                         continue
                 scheduled.append({
                     "id": row[0],
@@ -291,7 +288,6 @@ class SessionStorage:
                     "active": row[7],
                     "last_sent": row[8]
                 })
-            logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas para {'phone ' + phone_number if phone_number else 'todos'}")
             return scheduled
         except Exception as e:
             logger.error(f"Erro ao recuperar mensagens agendadas: {e}")
