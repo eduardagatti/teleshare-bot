@@ -14,7 +14,7 @@ from dateutil.tz import gettz
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 28/11/2025 para corrigir envio de botões em álbuns e fuso horário de Rondônia
+# Atualizado em 28/11/2025: Versão com DEBUG DETALHADO DE BOTÕES
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -124,121 +124,117 @@ class TeleShare:
                 now_utc = datetime.now(timezone.utc)
                 now_rondonia = now_utc.astimezone(rondonia_tz)
                 scheduled = self.session_storage.get_scheduled_messages()
-                logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
+                if len(scheduled) > 0:
+                    logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
+                
                 for msg in scheduled:
                     phone = msg["phone_number"]
                     msg_id = msg["id"]
-                    logger.debug(f"Processando mensagem ID {msg_id} para {phone}, tipo: {msg['schedule_type']}, "
-                                 f"schedule_time: {msg['schedule_time']}, daily_time: {msg['daily_time']}, "
-                                 f"last_sent: {msg['last_sent']}, active: {msg['active']}")
+                    
                     if phone not in self.clients:
                         logger.warning(f"Cliente para {phone} não está ativo. Pulando mensagem agendada ID {msg_id}.")
                         continue
                     client = self.clients[phone]
                     should_send = False
+                    
+                    # Lógica de Horário
                     if msg["schedule_type"] == "once" and msg["schedule_time"]:
                         if msg["schedule_time"].tzinfo is None:
-                            logger.warning(f"schedule_time sem fuso horário para mensagem ID {msg_id}. Assumindo UTC.")
                             schedule_time = msg["schedule_time"].replace(tzinfo=timezone.utc)
                         else:
                             schedule_time = msg["schedule_time"].astimezone(timezone.utc)
                         schedule_time_rondonia = schedule_time.astimezone(rondonia_tz)
                         time_diff = (now_utc - schedule_time).total_seconds() / 60.0
-                        logger.debug(f"Mensagem ID {msg_id} tipo 'once', now_utc: {now_utc}, schedule_time: {schedule_time} (UTC), "
-                                     f"schedule_time_rondonia: {schedule_time_rondonia.strftime('%Y-%m-%d %H:%M:%S %Z')}, diferença: {time_diff} minutos")
-                        if 0 <= time_diff <= 30:  # Janela de 30 minutos
+                        
+                        # Debug leve para não poluir
+                        # logger.debug(f"ID {msg_id} Once: diff={time_diff}")
+
+                        if 0 <= time_diff <= 30:
                             should_send = True
-                            logger.info(f"Mensagem ID {msg_id} pronta para envio às {schedule_time_rondonia.strftime('%H:%M:%S Rondônia (UTC-4)')} (diferença: {time_diff} minutos).")
+                            logger.info(f"Mensagem ID {msg_id} pronta para envio (diferença: {time_diff:.2f} min).")
                         elif time_diff > 30:
-                            logger.info(f"Mensagem ID {msg_id} tipo 'once' expirada (diferença: {time_diff} minutos). Desativando.")
+                            logger.info(f"Mensagem ID {msg_id} expirada. Desativando.")
                             self.session_storage.delete_scheduled_message(msg_id)
                             continue
-                        elif time_diff < 0:
-                            logger.debug(f"Mensagem ID {msg_id} tipo 'once' ainda não está na janela de envio "
-                                         f"(diferença: {time_diff} minutos).")
-                            continue
                     elif msg["schedule_type"] == "daily" and msg["daily_time"]:
-                        if not hasattr(msg["daily_time"], 'hour') or not hasattr(msg["daily_time"], 'minute'):
-                            logger.error(f"daily_time não é um objeto time válido para mensagem ID {msg_id}, "
-                                         f"phone {phone}: {msg['daily_time']}")
-                            continue
-                        # Comparar com o horário atual em Rondônia
-                        current_time_rondonia = now_rondonia.time()
-                        scheduled_time = msg["daily_time"]
-                        now_minutes = current_time_rondonia.hour * 60 + current_time_rondonia.minute
-                        scheduled_minutes = scheduled_time.hour * 60 + scheduled_time.minute
-                        time_diff = now_minutes - scheduled_minutes
-                        # Verificar se já foi enviada hoje
-                        last_sent = msg["last_sent"]
-                        sent_today = False
-                        if last_sent:
-                            last_sent_rondonia = last_sent.astimezone(rondonia_tz)
-                            now_date_rondonia = now_rondonia.date()
-                            last_sent_date_rondonia = last_sent_rondonia.date()
-                            sent_today = (now_date_rondonia == last_sent_date_rondonia)
-                        logger.debug(f"Mensagem ID {msg_id} tipo 'daily', current_time_rondonia: {current_time_rondonia}, "
-                                     f"scheduled_time: {scheduled_time}, diferença: {time_diff} minutos, "
-                                     f"last_sent: {last_sent}, sent_today: {sent_today}")
-                        if 0 <= time_diff <= 30 and not sent_today:  # Janela de 30 minutos e não enviada hoje
-                            should_send = True
-                            logger.info(f"Mensagem ID {msg_id} pronta para envio (diferença: {time_diff} minutos).")
-                        else:
-                            if sent_today:
-                                logger.debug(f"Mensagem ID {msg_id} tipo 'daily' já foi enviada hoje às {last_sent_rondonia.strftime('%H:%M:%S Rondônia (UTC-4)')}.")
-                            else:
-                                logger.debug(f"Mensagem ID {msg_id} tipo 'daily' fora da janela de envio "
-                                             f"(diferença: {time_diff} minutos).")
-                            continue
+                        if hasattr(msg["daily_time"], 'hour'):
+                            current_time_rondonia = now_rondonia.time()
+                            scheduled_time = msg["daily_time"]
+                            now_minutes = current_time_rondonia.hour * 60 + current_time_rondonia.minute
+                            scheduled_minutes = scheduled_time.hour * 60 + scheduled_time.minute
+                            time_diff = now_minutes - scheduled_minutes
+                            
+                            last_sent = msg["last_sent"]
+                            sent_today = False
+                            if last_sent:
+                                last_sent_rondonia = last_sent.astimezone(rondonia_tz)
+                                sent_today = (now_rondonia.date() == last_sent_rondonia.date())
+                            
+                            if 0 <= time_diff <= 30 and not sent_today:
+                                should_send = True
+                                logger.info(f"Mensagem ID {msg_id} (Daily) pronta para envio.")
+
+                    # Lógica de Envio
                     if should_send:
                         for redir_id in msg["redirection_ids"]:
                             redirection = self.storage.get_redirection(phone, redir_id)
                             if not redirection or not redirection.get("active", True):
-                                logger.warning(f"Redirecionamento {redir_id} não encontrado ou inativo para {phone}.")
                                 continue
+                            
                             for dest_id in redirection["destinations"]:
                                 try:
                                     message_data = msg["message_data"]
+                                    
+                                    # --- ÁREA DE DEBUG DE BOTÕES ---
+                                    raw_buttons = message_data.get("buttons", [])
+                                    logger.info(f"DEBUG ID {msg_id}: Conteúdo bruto de 'buttons' no banco: {raw_buttons}")
+
                                     buttons = [
                                         Button.url(btn["text"], btn["url"])
-                                        for btn in message_data.get("buttons", [])
+                                        for btn in raw_buttons
                                     ]
                                     
-                                    # Lógica inteligente para envio de mídia com botões
+                                    if buttons:
+                                        logger.info(f"DEBUG ID {msg_id}: {len(buttons)} botões processados com sucesso.")
+                                    else:
+                                        logger.info(f"DEBUG ID {msg_id}: Nenhum botão foi criado (lista vazia).")
+                                    # -------------------------------
+
                                     if message_data.get("media"):
                                         media_files = message_data["media"]
                                         
                                         # CASO 1: ÁLBUM (Várias imagens)
                                         if len(media_files) > 1:
-                                            # O Telegram NÃO suporta botões anexados diretamente em álbuns.
-                                            # Estratégia: Enviar o álbum e depois o texto com botões.
+                                            logger.info(f"DEBUG ID {msg_id}: Detectado ÁLBUM com {len(media_files)} arquivos.")
                                             
-                                            # Se tiver botões, a legenda vai na mensagem de texto (para ficar junto do botão).
-                                            # Se não tiver botões, a legenda vai no álbum mesmo.
+                                            # Se tiver botões, a legenda vai na mensagem de texto separada
                                             album_caption = None if buttons else message_data["text"]
                                             
-                                            # 1. Envia as imagens (Pack)
+                                            # 1. Envia as imagens
                                             await client.send_file(
                                                 int(dest_id),
                                                 file=media_files,
                                                 caption=album_caption,
                                                 album=True
                                             )
+                                            logger.info(f"Álbum (mídias) enviado para {dest_id}")
                                             
-                                            # 2. Se houver botões, envia o Texto + Botões separadamente
+                                            # 2. Se houver botões, envia Texto + Botões separadamente
                                             if buttons:
-                                                # Garante que tem algum texto para acompanhar o botão
                                                 text_content = message_data["text"] if message_data["text"] else "Confira:"
+                                                logger.info(f"DEBUG ID {msg_id}: Enviando mensagem de texto separada com botões.")
                                                 await client.send_message(
                                                     int(dest_id),
                                                     text_content,
                                                     buttons=buttons
                                                 )
-                                            logger.info(f"Álbum agendado ID {msg_id} enviado para {dest_id} via {redir_id}")
+                                            else:
+                                                logger.info(f"DEBUG ID {msg_id}: Sem botões, pulando envio de texto separado.")
 
                                         # CASO 2: IMAGEM ÚNICA
                                         else:
-                                            # Aqui o Telegram aceita tudo junto: Foto + Legenda + Botão
-                                            file_to_send = media_files[0] # Pega o arquivo de dentro da lista
+                                            logger.info(f"DEBUG ID {msg_id}: Detectada MÍDIA ÚNICA.")
+                                            file_to_send = media_files[0]
                                             await client.send_file(
                                                 int(dest_id),
                                                 file=file_to_send,
@@ -246,30 +242,28 @@ class TeleShare:
                                                 buttons=buttons if buttons else None,
                                                 album=False
                                             )
-                                            logger.info(f"Mídia única agendada ID {msg_id} enviada para {dest_id} via {redir_id}")
+                                            logger.info(f"Mídia única enviada para {dest_id} (Botões anexados: {'Sim' if buttons else 'Não'})")
 
                                     else:
                                         # CASO 3: APENAS TEXTO
+                                        logger.info(f"DEBUG ID {msg_id}: Detectada MENSAGEM DE TEXTO.")
                                         await client.send_message(
                                             int(dest_id),
                                             message_data["text"],
                                             buttons=buttons if buttons else None
                                         )
-                                        logger.info(f"Mensagem de texto agendada ID {msg_id} enviada para {dest_id} via {redir_id}")
+                                        logger.info(f"Mensagem de texto enviada para {dest_id}")
 
                                 except Exception as e:
                                     logger.error(f"Erro ao enviar mensagem agendada ID {msg_id} para {dest_id}: {e}")
                         
-                        # Atualizar last_sent para mensagens daily
+                        # Atualizar status pós-envio
                         if msg["schedule_type"] == "daily":
                             self.session_storage.update_last_sent(msg_id, now_utc)
-                            logger.info(f"Atualizado last_sent para mensagem ID {msg_id}")
-                        # Desativar mensagens once após o envio
                         if msg["schedule_type"] == "once":
                             self.session_storage.delete_scheduled_message(msg_id)
                             logger.info(f"Mensagem agendada ID {msg_id} desativada após envio")
-                    else:
-                        logger.debug(f"Mensagem ID {msg_id} não enviada (fora da janela de envio ou já enviada hoje)")
+            
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
             await asyncio.sleep(30)
@@ -293,20 +287,15 @@ class TeleShare:
                                     logger.error(f"Cliente {phone} não autorizado. Removendo...")
                                     if self.bot_client:
                                         try:
-                                            user_id = None
-                                            if user_id:
-                                                await self.bot_client.send_message(
-                                                    user_id,
-                                                    f"Sua sessão para {phone} foi desconectada. Use /connect para reconectar."
-                                                )
+                                            # Notificação opcional
+                                            pass 
                                         except Exception as e:
-                                            logger.error(f"Erro ao notificar usuário {phone}: {e}")
+                                            logger.error(f"Erro ao notificar usuário: {e}")
                                     await self.stop_client(phone)
                                 else:
                                     logger.info(f"Cliente {phone} reconectado com sucesso.")
                                     session_string = client.session.save()
-                                    save_result = self.session_storage.save_session(phone, session_string)
-                                    logger.info(f"Sessão salva após reconexão para {phone}: {'sucesso' if save_result else 'falha'}")
+                                    self.session_storage.save_session(phone, session_string)
                             else:
                                 await client(functions.updates.GetStateRequest())
                                 if should_save:
@@ -324,8 +313,7 @@ class TeleShare:
                 for phone, client in list(self.clients.items()):
                     try:
                         session_string = client.session.save()
-                        save_result = self.session_storage.save_session(phone, session_string)
-                        logger.info(f"Sessão final salva para {phone}: {'sucesso' if save_result else 'falha'}")
+                        self.session_storage.save_session(phone, session_string)
                     except Exception as e:
                         logger.error(f"Erro ao salvar sessão final para {phone}: {e}")
                 await self.stop_all_clients()
