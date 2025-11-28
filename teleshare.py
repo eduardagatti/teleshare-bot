@@ -12,15 +12,17 @@ from handlers.messages import setup_message_handlers
 from handlers.commands import setup_command_handlers
 from session_storage import SessionStorage
 from dateutil.tz import gettz
+# Importação das Entidades do Telethon
 from telethon.tl.types import (
     MessageEntityBold, MessageEntityItalic, MessageEntityStrike, 
     MessageEntityUnderline, MessageEntityCode, MessageEntityPre, 
-    MessageEntityTextUrl, MessageEntityCustomEmoji
+    MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntityMention,
+    MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand
 )
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 28/11/2025: Suporte Completo a Emojis Premium + Links Inline [[Texto|Url]]
+# Atualizado em 28/11/2025: Correção de Conflito (Markdown vs Premium Emojis)
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -123,102 +125,43 @@ class TeleShare:
             logger.error(f"Erro no backup manual: {e}")
             return False
 
-    # --- Função Mágica: Reconstrói Entidades e Ajusta Offsets ---
+    # --- Função Mágica: Reconstrói Entidades e Processa Links sem Markdown ---
     def reconstruct_entities_with_links(self, text, json_entities):
-        """
-        Processa o texto procurando por [[texto|link]], substitui por texto limpo,
-        cria entidades de link e AJUSTA os offsets das entidades originais (emojis).
-        """
         if not text: return "", []
         
-        # 1. Deserializar entidades salvas no banco
+        # 1. Deserializar entidades salvas no banco (Ex: Emojis Premium, Negrito Original)
         original_entities = []
         if json_entities:
             for ent in json_entities:
-                # Reconstrói o objeto Telethon correto
-                if ent['type'] == 'MessageEntityCustomEmoji':
-                    original_entities.append(MessageEntityCustomEmoji(ent['offset'], ent['length'], ent['document_id']))
-                elif ent['type'] == 'MessageEntityBold':
-                    original_entities.append(MessageEntityBold(ent['offset'], ent['length']))
-                elif ent['type'] == 'MessageEntityItalic':
-                    original_entities.append(MessageEntityItalic(ent['offset'], ent['length']))
-                elif ent['type'] == 'MessageEntityStrike':
-                    original_entities.append(MessageEntityStrike(ent['offset'], ent['length']))
-                elif ent['type'] == 'MessageEntityUnderline':
-                    original_entities.append(MessageEntityUnderline(ent['offset'], ent['length']))
-                elif ent['type'] == 'MessageEntityCode':
-                    original_entities.append(MessageEntityCode(ent['offset'], ent['length']))
-                elif ent['type'] == 'MessageEntityPre':
-                    original_entities.append(MessageEntityPre(ent['offset'], ent['length'], ent.get('language', '')))
-                elif ent['type'] == 'MessageEntityTextUrl':
-                    original_entities.append(MessageEntityTextUrl(ent['offset'], ent['length'], ent['url']))
+                try:
+                    if ent['type'] == 'MessageEntityCustomEmoji':
+                        original_entities.append(MessageEntityCustomEmoji(ent['offset'], ent['length'], int(ent['document_id'])))
+                    elif ent['type'] == 'MessageEntityBold':
+                        original_entities.append(MessageEntityBold(ent['offset'], ent['length']))
+                    elif ent['type'] == 'MessageEntityItalic':
+                        original_entities.append(MessageEntityItalic(ent['offset'], ent['length']))
+                    elif ent['type'] == 'MessageEntityStrike':
+                        original_entities.append(MessageEntityStrike(ent['offset'], ent['length']))
+                    elif ent['type'] == 'MessageEntityUnderline':
+                        original_entities.append(MessageEntityUnderline(ent['offset'], ent['length']))
+                    elif ent['type'] == 'MessageEntityCode':
+                        original_entities.append(MessageEntityCode(ent['offset'], ent['length']))
+                    elif ent['type'] == 'MessageEntityPre':
+                        original_entities.append(MessageEntityPre(ent['offset'], ent['length'], ent.get('language', '')))
+                    elif ent['type'] == 'MessageEntityTextUrl':
+                        original_entities.append(MessageEntityTextUrl(ent['offset'], ent['length'], ent['url']))
+                    # Adicionar outros tipos se necessário
+                except Exception as e:
+                    logger.error(f"Erro ao reconstruir entidade {ent['type']}: {e}")
         
-        # 2. Encontrar e processar tags [[texto|link]]
-        # Regex para [[ Texto | URL ]]
+        # 2. Encontrar tags [[texto|link]] e processar
         pattern = r'\[\[(.*?)\|(.*?)\]\]'
-        
-        final_text = ""
-        final_entities = []
-        last_pos = 0
-        accumulated_offset_diff = 0 # O quanto o texto encolheu ou esticou
-
-        # Iteramos sobre os links encontrados
-        for match in re.finditer(pattern, text):
-            start_match, end_match = match.span()
-            
-            # Texto antes do link
-            segment_before = text[last_pos:start_match]
-            final_text += segment_before
-            
-            # Dados do link
-            display_text = match.group(1).strip()
-            url = match.group(2).strip()
-            if not url.startswith(('http://', 'https://')):
-                url = 'https://' + url
-            
-            # Cria a entidade de link
-            link_offset = len(final_text)
-            link_length = len(display_text)
-            final_entities.append(MessageEntityTextUrl(link_offset, link_length, url))
-            
-            # Adiciona o texto do link ao final
-            final_text += display_text
-            
-            # Calcula o deslocamento
-            original_length = end_match - start_match
-            new_length = len(display_text)
-            diff = new_length - original_length
-            
-            # Processa entidades originais que estavam ANTES ou DURANTE este trecho
-            # (Simplificação: assume que tags não quebram emojis ao meio)
-            
-            last_pos = end_match
-            accumulated_offset_diff += diff
-
-        # Adiciona o resto do texto
-        final_text += text[last_pos:]
-
-        # 3. Reajustar as entidades originais (Emojis, etc)
-        # Precisamos recalcular a posição delas com base no novo texto
-        # Esta é uma aproximação. Se houver muitos links antes do emoji, o offset muda.
-        
-        # Maneira robusta: Recriar o texto e mapear índices antigos -> novos é complexo.
-        # Abordagem simplificada eficaz: recalcular baseando-se na diferença acumulada.
-        
-        # Reiniciar para fazer direito: vamos iterar e construir tudo junto?
-        # Melhor: Fazer a substituição e usar um 'offset_map'
-        
-        # -- REINÍCIO DA LÓGICA DE SUBSTITUIÇÃO + AJUSTE --
-        # Vamos reconstruir o texto e ajustar entidades em uma única passada se possível.
-        # Mas como entidades podem estar em qualquer lugar, vamos usar a lógica de "shift".
-        
-        final_text_v2 = text
-        entities_v2 = list(original_entities) # Copia
-        
-        # Encontrar todos os links (Reverse order para não quebrar offsets enquanto substituímos)
         matches = list(re.finditer(pattern, text))
         
-        # Iteramos de trás para frente para substituir o texto sem estragar os índices dos links anteriores
+        final_text = text
+        final_entities = list(original_entities) # Começa com as entidades originais
+        
+        # Iteramos de trás para frente para não quebrar os índices
         for match in reversed(matches):
             start, end = match.span()
             display_text = match.group(1).strip()
@@ -226,27 +169,26 @@ class TeleShare:
             if not url.startswith(('http://', 'https://')): url = 'https://' + url
             
             # Substituir no texto
-            prefix = final_text_v2[:start]
-            suffix = final_text_v2[end:]
-            final_text_v2 = prefix + display_text + suffix
+            prefix = final_text[:start]
+            suffix = final_text[end:]
+            final_text = prefix + display_text + suffix
             
-            # Adicionar a entidade do link
-            # O offset do link é 'start'
-            entities_v2.append(MessageEntityTextUrl(start, len(display_text), url))
-            
-            # Calcular a diferença de tamanho
+            # Calcular a diferença de tamanho (negativa pois [[..]] é maior que o texto)
             diff = len(display_text) - (end - start)
             
-            # AJUSTAR TODAS AS ENTIDADES QUE ESTÃO APÓS ESTE PONTO
-            for ent in entities_v2:
+            # Ajustar entidades existentes que estão APÓS este ponto
+            for ent in final_entities:
                 if ent.offset >= end:
                     ent.offset += diff
-                    
-            # Se alguma entidade estava "dentro" do que foi substituído, removemos (ex: bold dentro do link tag)
-            # (Simplificação: removemos entidades que colidem com a tag substituída para evitar erro)
-            entities_v2 = [e for e in entities_v2 if not (e.offset >= start and e.offset < end)]
+            
+            # Remover entidades que estavam DENTRO da tag substituída (evita bugs)
+            final_entities = [e for e in final_entities if not (e.offset >= start and e.offset < end)]
+            
+            # Adicionar a nova entidade de Link (TextUrl)
+            # O offset é 'start' porque é onde o display_text começa
+            final_entities.append(MessageEntityTextUrl(start, len(display_text), url))
 
-        return final_text_v2, entities_v2
+        return final_text, final_entities
 
     async def process_scheduled_messages(self):
         rondonia_tz = gettz("America/Porto_Velho")
@@ -274,8 +216,10 @@ class TeleShare:
                         else:
                             schedule_time = msg["schedule_time"].astimezone(timezone.utc)
                         time_diff = (now_utc - schedule_time).total_seconds() / 60.0
+                        
                         if 0 <= time_diff <= 30:
                             should_send = True
+                            logger.info(f"Mensagem ID {msg_id} pronta para envio.")
                         elif time_diff > 30:
                             self.session_storage.delete_scheduled_message(msg_id)
                             continue
@@ -286,6 +230,7 @@ class TeleShare:
                             now_minutes = current_time_rondonia.hour * 60 + current_time_rondonia.minute
                             scheduled_minutes = scheduled_time.hour * 60 + scheduled_time.minute
                             time_diff = now_minutes - scheduled_minutes
+                            
                             last_sent = msg["last_sent"]
                             sent_today = False
                             if last_sent:
@@ -306,21 +251,20 @@ class TeleShare:
                                     original_text = message_data.get("text", "") or ""
                                     json_entities = message_data.get("entities", [])
                                     
-                                    # PROCESSAMENTO MÁGICO
+                                    # 1. Processamento Inteligente (Links + Emojis)
                                     final_text, final_entities = self.reconstruct_entities_with_links(original_text, json_entities)
                                     
-                                    # Adiciona botões antigos como links no final (retrocompatibilidade)
+                                    # 2. Retrocompatibilidade com botões antigos (adiciona ao fim)
                                     raw_buttons = message_data.get("buttons", [])
                                     if raw_buttons:
-                                        base_offset = len(final_text)
                                         for btn in raw_buttons:
-                                            final_text += "\n\n🔗 " + btn['text']
-                                            # Cria entidade de link para o texto adicionado
-                                            link_len = len(btn['text'])
-                                            # Offset é atual len - len do texto - len do emoji
-                                            start_pos = len(final_text) - link_len
-                                            final_entities.append(MessageEntityTextUrl(start_pos, link_len, btn['url']))
+                                            btn_text = f"\n\n🔗 {btn['text']}"
+                                            start_pos = len(final_text) + 3 # +3 por causa do \n\n🔗
+                                            final_text += btn_text
+                                            final_entities.append(MessageEntityTextUrl(start_pos, len(btn['text']), btn['url']))
+                                            logger.info(f"ID {msg_id}: Botão convertido em entidade de link.")
 
+                                    # 3. Envio (SEM parse_mode='md' para não quebrar emojis)
                                     if message_data.get("media"):
                                         media_files = message_data["media"]
                                         file_to_send = media_files if len(media_files) > 1 else media_files[0]
@@ -329,18 +273,18 @@ class TeleShare:
                                             int(dest_id),
                                             file=file_to_send,
                                             caption=final_text,
-                                            formatting_entities=final_entities, # Entidades reais (Premium + Links)
+                                            formatting_entities=final_entities, # Entidades Manuais
                                             force_document=False
                                         )
-                                        logger.info(f"Mídia(s) com entidades enviada(s) para {dest_id}")
+                                        logger.info(f"Mídia(s) enviada(s) para {dest_id}")
                                     else:
                                         await client.send_message(
                                             int(dest_id),
                                             final_text,
-                                            formatting_entities=final_entities, # Entidades reais
+                                            formatting_entities=final_entities, # Entidades Manuais
                                             link_preview=True
                                         )
-                                        logger.info(f"Texto com entidades enviado para {dest_id}")
+                                        logger.info(f"Texto enviado para {dest_id}")
 
                                 except Exception as e:
                                     logger.error(f"Erro ao enviar ID {msg_id} para {dest_id}: {e}")
@@ -349,6 +293,7 @@ class TeleShare:
                             self.session_storage.update_last_sent(msg_id, now_utc)
                         if msg["schedule_type"] == "once":
                             self.session_storage.delete_scheduled_message(msg_id)
+                            logger.info(f"Mensagem ID {msg_id} desativada após envio")
             
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
