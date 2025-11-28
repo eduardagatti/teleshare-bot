@@ -399,18 +399,16 @@ async def setup_command_handlers(client, storage, teleshare):
                 else:
                     raise ValueError("Tipo de agendamento inválido. Use 'once' ou 'daily'.")
                 
-                # NOVA INSTRUÇÃO SOBRE LINKS EMBUTIDOS
                 await event.respond(
                     f"Tipo de agendamento '{schedule_type}' salvo. Horário: {time_display} {time_zone_display}.\n\n"
                     "Envie a mensagem a ser agendada (texto, imagem, vídeo, etc.).\n"
                     "Para múltiplas mídias, envie-as em sequência e finalize com /done.\n\n"
                     "💡 **Dica de Links:** Se quiser adicionar links/botões, use o formato:\n"
                     "`[[Texto do Botão | link.com]]`\n"
-                    "Pode colocar quantos quiser, em qualquer lugar do texto!\n\n"
-                    "Exemplo: `Olá! [[Clique Aqui | google.com]] veja isso!`"
+                    "Pode colocar quantos quiser, em qualquer lugar do texto!"
                 )
                 user_states[user_id]["state"] = "waiting_schedule_message"
-                user_states[user_id]["message_data"] = {"text": "", "media": [], "buttons": []}
+                user_states[user_id]["message_data"] = {"text": "", "media": [], "buttons": [], "entities": []}
             except Exception as e:
                 logger.error(f"Erro ao processar tipo de agendamento: {str(e)}")
                 await event.respond(
@@ -428,7 +426,6 @@ async def setup_command_handlers(client, storage, teleshare):
                     del user_states[user_id]
                     return
                 
-                # SALVAMENTO IMEDIATO (Sem perguntar por botões extras)
                 scheduled_id = teleshare.session_storage.save_scheduled_message(
                     state["phone"],
                     state["redirection_ids"],
@@ -452,7 +449,33 @@ async def setup_command_handlers(client, storage, teleshare):
 
             if event.message.text:
                 state["message_data"]["text"] = event.message.text
-                await event.respond("Texto salvo. Envie mídias se houver, ou /done para finalizar.")
+                
+                # --- CAPTURA DE ENTIDADES (EMOJIS PREMIUM) ---
+                if event.message.entities:
+                    serialized_entities = []
+                    for ent in event.message.entities:
+                        # Serializa apenas o necessário para reconstruir
+                        ent_dict = {
+                            "type": type(ent).__name__,
+                            "offset": ent.offset,
+                            "length": ent.length
+                        }
+                        # Captura dados específicos
+                        if hasattr(ent, "document_id"):
+                            ent_dict["document_id"] = ent.document_id
+                        if hasattr(ent, "url"):
+                            ent_dict["url"] = ent.url
+                        if hasattr(ent, "language"):
+                            ent_dict["language"] = ent.language
+                            
+                        serialized_entities.append(ent_dict)
+                    
+                    state["message_data"]["entities"] = serialized_entities
+                    logger.info(f"Capturadas {len(serialized_entities)} entidades da mensagem agendada.")
+                # ---------------------------------------------
+
+                await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
+            
             if event.message.media:
                 media_path = await event.message.download_media()
                 state["message_data"]["media"].append(media_path)

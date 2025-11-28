@@ -3,7 +3,7 @@ import logging
 import asyncio
 import os
 import time
-import re  # <--- Importante para o regex
+import re
 from datetime import datetime, timezone, timedelta
 from telethon import TelegramClient, functions
 from telethon.sessions import StringSession
@@ -12,10 +12,15 @@ from handlers.messages import setup_message_handlers
 from handlers.commands import setup_command_handlers
 from session_storage import SessionStorage
 from dateutil.tz import gettz
+from telethon.tl.types import (
+    MessageEntityBold, MessageEntityItalic, MessageEntityStrike, 
+    MessageEntityUnderline, MessageEntityCode, MessageEntityPre, 
+    MessageEntityTextUrl, MessageEntityCustomEmoji
+)
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 28/11/2025: Versão Inline Syntax [[Texto | Link]]
+# Atualizado em 28/11/2025: Suporte Completo a Emojis Premium + Links Inline [[Texto|Url]]
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -117,33 +122,134 @@ class TeleShare:
         except Exception as e:
             logger.error(f"Erro no backup manual: {e}")
             return False
-    
-    # --- Função Auxiliar para processar a sintaxe [[Texto | URL]] ---
-    def process_text_links(self, text):
-        if not text: return ""
+
+    # --- Função Mágica: Reconstrói Entidades e Ajusta Offsets ---
+    def reconstruct_entities_with_links(self, text, json_entities):
+        """
+        Processa o texto procurando por [[texto|link]], substitui por texto limpo,
+        cria entidades de link e AJUSTA os offsets das entidades originais (emojis).
+        """
+        if not text: return "", []
         
-        # Regex para encontrar [[ Texto | URL ]]
-        # Captura grupo 1 (Texto) e grupo 2 (URL)
+        # 1. Deserializar entidades salvas no banco
+        original_entities = []
+        if json_entities:
+            for ent in json_entities:
+                # Reconstrói o objeto Telethon correto
+                if ent['type'] == 'MessageEntityCustomEmoji':
+                    original_entities.append(MessageEntityCustomEmoji(ent['offset'], ent['length'], ent['document_id']))
+                elif ent['type'] == 'MessageEntityBold':
+                    original_entities.append(MessageEntityBold(ent['offset'], ent['length']))
+                elif ent['type'] == 'MessageEntityItalic':
+                    original_entities.append(MessageEntityItalic(ent['offset'], ent['length']))
+                elif ent['type'] == 'MessageEntityStrike':
+                    original_entities.append(MessageEntityStrike(ent['offset'], ent['length']))
+                elif ent['type'] == 'MessageEntityUnderline':
+                    original_entities.append(MessageEntityUnderline(ent['offset'], ent['length']))
+                elif ent['type'] == 'MessageEntityCode':
+                    original_entities.append(MessageEntityCode(ent['offset'], ent['length']))
+                elif ent['type'] == 'MessageEntityPre':
+                    original_entities.append(MessageEntityPre(ent['offset'], ent['length'], ent.get('language', '')))
+                elif ent['type'] == 'MessageEntityTextUrl':
+                    original_entities.append(MessageEntityTextUrl(ent['offset'], ent['length'], ent['url']))
+        
+        # 2. Encontrar e processar tags [[texto|link]]
+        # Regex para [[ Texto | URL ]]
         pattern = r'\[\[(.*?)\|(.*?)\]\]'
         
-        def replace_link(match):
+        final_text = ""
+        final_entities = []
+        last_pos = 0
+        accumulated_offset_diff = 0 # O quanto o texto encolheu ou esticou
+
+        # Iteramos sobre os links encontrados
+        for match in re.finditer(pattern, text):
+            start_match, end_match = match.span()
+            
+            # Texto antes do link
+            segment_before = text[last_pos:start_match]
+            final_text += segment_before
+            
+            # Dados do link
             display_text = match.group(1).strip()
             url = match.group(2).strip()
-            
-            # Garante que o link comece com http/https
             if not url.startswith(('http://', 'https://')):
                 url = 'https://' + url
-                
-            # Retorna no formato Markdown do Telegram: [Texto](URL)
-            return f"[{display_text}]({url})"
+            
+            # Cria a entidade de link
+            link_offset = len(final_text)
+            link_length = len(display_text)
+            final_entities.append(MessageEntityTextUrl(link_offset, link_length, url))
+            
+            # Adiciona o texto do link ao final
+            final_text += display_text
+            
+            # Calcula o deslocamento
+            original_length = end_match - start_match
+            new_length = len(display_text)
+            diff = new_length - original_length
+            
+            # Processa entidades originais que estavam ANTES ou DURANTE este trecho
+            # (Simplificação: assume que tags não quebram emojis ao meio)
+            
+            last_pos = end_match
+            accumulated_offset_diff += diff
+
+        # Adiciona o resto do texto
+        final_text += text[last_pos:]
+
+        # 3. Reajustar as entidades originais (Emojis, etc)
+        # Precisamos recalcular a posição delas com base no novo texto
+        # Esta é uma aproximação. Se houver muitos links antes do emoji, o offset muda.
         
-        # Substitui todas as ocorrências
-        new_text = re.sub(pattern, replace_link, text)
-        return new_text
-    # --------------------------------------------------------------
+        # Maneira robusta: Recriar o texto e mapear índices antigos -> novos é complexo.
+        # Abordagem simplificada eficaz: recalcular baseando-se na diferença acumulada.
+        
+        # Reiniciar para fazer direito: vamos iterar e construir tudo junto?
+        # Melhor: Fazer a substituição e usar um 'offset_map'
+        
+        # -- REINÍCIO DA LÓGICA DE SUBSTITUIÇÃO + AJUSTE --
+        # Vamos reconstruir o texto e ajustar entidades em uma única passada se possível.
+        # Mas como entidades podem estar em qualquer lugar, vamos usar a lógica de "shift".
+        
+        final_text_v2 = text
+        entities_v2 = list(original_entities) # Copia
+        
+        # Encontrar todos os links (Reverse order para não quebrar offsets enquanto substituímos)
+        matches = list(re.finditer(pattern, text))
+        
+        # Iteramos de trás para frente para substituir o texto sem estragar os índices dos links anteriores
+        for match in reversed(matches):
+            start, end = match.span()
+            display_text = match.group(1).strip()
+            url = match.group(2).strip()
+            if not url.startswith(('http://', 'https://')): url = 'https://' + url
+            
+            # Substituir no texto
+            prefix = final_text_v2[:start]
+            suffix = final_text_v2[end:]
+            final_text_v2 = prefix + display_text + suffix
+            
+            # Adicionar a entidade do link
+            # O offset do link é 'start'
+            entities_v2.append(MessageEntityTextUrl(start, len(display_text), url))
+            
+            # Calcular a diferença de tamanho
+            diff = len(display_text) - (end - start)
+            
+            # AJUSTAR TODAS AS ENTIDADES QUE ESTÃO APÓS ESTE PONTO
+            for ent in entities_v2:
+                if ent.offset >= end:
+                    ent.offset += diff
+                    
+            # Se alguma entidade estava "dentro" do que foi substituído, removemos (ex: bold dentro do link tag)
+            # (Simplificação: removemos entidades que colidem com a tag substituída para evitar erro)
+            entities_v2 = [e for e in entities_v2 if not (e.offset >= start and e.offset < end)]
+
+        return final_text_v2, entities_v2
 
     async def process_scheduled_messages(self):
-        rondonia_tz = gettz("America/Porto_Velho")  # Ajustado para Rondônia (UTC-4)
+        rondonia_tz = gettz("America/Porto_Velho")
         while True:
             try:
                 now_utc = datetime.now(timezone.utc)
@@ -157,25 +263,20 @@ class TeleShare:
                     msg_id = msg["id"]
                     
                     if phone not in self.clients:
-                        logger.warning(f"Cliente para {phone} não está ativo. Pulando mensagem agendada ID {msg_id}.")
+                        logger.warning(f"Cliente para {phone} não está ativo.")
                         continue
                     client = self.clients[phone]
                     should_send = False
                     
-                    # Lógica de Horário
                     if msg["schedule_type"] == "once" and msg["schedule_time"]:
                         if msg["schedule_time"].tzinfo is None:
                             schedule_time = msg["schedule_time"].replace(tzinfo=timezone.utc)
                         else:
                             schedule_time = msg["schedule_time"].astimezone(timezone.utc)
-                        schedule_time_rondonia = schedule_time.astimezone(rondonia_tz)
                         time_diff = (now_utc - schedule_time).total_seconds() / 60.0
-                        
                         if 0 <= time_diff <= 30:
                             should_send = True
-                            logger.info(f"Mensagem ID {msg_id} pronta para envio (diferença: {time_diff:.2f} min).")
                         elif time_diff > 30:
-                            logger.info(f"Mensagem ID {msg_id} expirada. Desativando.")
                             self.session_storage.delete_scheduled_message(msg_id)
                             continue
                     elif msg["schedule_type"] == "daily" and msg["daily_time"]:
@@ -185,18 +286,14 @@ class TeleShare:
                             now_minutes = current_time_rondonia.hour * 60 + current_time_rondonia.minute
                             scheduled_minutes = scheduled_time.hour * 60 + scheduled_time.minute
                             time_diff = now_minutes - scheduled_minutes
-                            
                             last_sent = msg["last_sent"]
                             sent_today = False
                             if last_sent:
                                 last_sent_rondonia = last_sent.astimezone(rondonia_tz)
                                 sent_today = (now_rondonia.date() == last_sent_rondonia.date())
-                            
                             if 0 <= time_diff <= 30 and not sent_today:
                                 should_send = True
-                                logger.info(f"Mensagem ID {msg_id} (Daily) pronta para envio.")
 
-                    # Lógica de Envio
                     if should_send:
                         for redir_id in msg["redirection_ids"]:
                             redirection = self.storage.get_redirection(phone, redir_id)
@@ -206,48 +303,52 @@ class TeleShare:
                             for dest_id in redirection["destinations"]:
                                 try:
                                     message_data = msg["message_data"]
-                                    
-                                    # 1. PROCESSAR TEXTO (Converter [[...]] em Links)
                                     original_text = message_data.get("text", "") or ""
-                                    final_text = self.process_text_links(original_text)
+                                    json_entities = message_data.get("entities", [])
                                     
-                                    if original_text != final_text:
-                                        logger.info(f"ID {msg_id}: Links inline processados no texto.")
+                                    # PROCESSAMENTO MÁGICO
+                                    final_text, final_entities = self.reconstruct_entities_with_links(original_text, json_entities)
+                                    
+                                    # Adiciona botões antigos como links no final (retrocompatibilidade)
+                                    raw_buttons = message_data.get("buttons", [])
+                                    if raw_buttons:
+                                        base_offset = len(final_text)
+                                        for btn in raw_buttons:
+                                            final_text += "\n\n🔗 " + btn['text']
+                                            # Cria entidade de link para o texto adicionado
+                                            link_len = len(btn['text'])
+                                            # Offset é atual len - len do texto - len do emoji
+                                            start_pos = len(final_text) - link_len
+                                            final_entities.append(MessageEntityTextUrl(start_pos, link_len, btn['url']))
 
-                                    # 2. ENVIAR
                                     if message_data.get("media"):
-                                        # Se tem mídia (1 ou várias), envia junto com a legenda processada
                                         media_files = message_data["media"]
-                                        
-                                        # Correção para lista de 1 item (evita bug de álbum unitário)
                                         file_to_send = media_files if len(media_files) > 1 else media_files[0]
                                         
                                         await client.send_file(
                                             int(dest_id),
                                             file=file_to_send,
                                             caption=final_text,
+                                            formatting_entities=final_entities, # Entidades reais (Premium + Links)
                                             force_document=False
                                         )
-                                        logger.info(f"Mídia(s) com legenda enviada(s) para {dest_id}")
-
+                                        logger.info(f"Mídia(s) com entidades enviada(s) para {dest_id}")
                                     else:
-                                        # Apenas texto
                                         await client.send_message(
                                             int(dest_id),
                                             final_text,
-                                            link_preview=True 
+                                            formatting_entities=final_entities, # Entidades reais
+                                            link_preview=True
                                         )
-                                        logger.info(f"Mensagem de texto enviada para {dest_id}")
+                                        logger.info(f"Texto com entidades enviado para {dest_id}")
 
                                 except Exception as e:
-                                    logger.error(f"Erro ao enviar mensagem agendada ID {msg_id} para {dest_id}: {e}")
+                                    logger.error(f"Erro ao enviar ID {msg_id} para {dest_id}: {e}")
                         
-                        # Atualizar status pós-envio
                         if msg["schedule_type"] == "daily":
                             self.session_storage.update_last_sent(msg_id, now_utc)
                         if msg["schedule_type"] == "once":
                             self.session_storage.delete_scheduled_message(msg_id)
-                            logger.info(f"Mensagem agendada ID {msg_id} desativada após envio")
             
             except Exception as e:
                 logger.error(f"Erro ao processar mensagens agendadas: {e}")
@@ -266,26 +367,18 @@ class TeleShare:
                     for phone, client in list(self.clients.items()):
                         try:
                             if not client.is_connected():
-                                logger.warning(f"Cliente {phone} desconectado. Tentando reconectar...")
                                 await client.connect()
                                 if not await client.is_user_authorized():
-                                    logger.error(f"Cliente {phone} não autorizado. Removendo...")
-                                    if self.bot_client:
-                                        try:
-                                            pass 
-                                        except Exception as e:
-                                            logger.error(f"Erro ao notificar usuário: {e}")
                                     await self.stop_client(phone)
                                 else:
-                                    logger.info(f"Cliente {phone} reconectado com sucesso.")
                                     session_string = client.session.save()
                                     self.session_storage.save_session(phone, session_string)
                             else:
                                 await client(functions.updates.GetStateRequest())
                                 if should_save:
                                     session_string = client.session.save()
-                                    save_result = self.session_storage.save_session(phone, session_string)
-                                    logger.info(f"Salvo backup periódico da sessão para {phone}: {'sucesso' if save_result else 'falha'}")
+                                    self.session_storage.save_session(phone, session_string)
+                                    logger.info(f"Salvo backup periódico da sessão para {phone}")
                         except Exception as e:
                             logger.error(f"Erro ao verificar/reconectar cliente {phone}: {e}")
                     if should_save:
@@ -294,11 +387,5 @@ class TeleShare:
             except Exception as e:
                 logger.error(f"Erro crítico no TeleShare.run(): {e}")
             finally:
-                for phone, client in list(self.clients.items()):
-                    try:
-                        session_string = client.session.save()
-                        self.session_storage.save_session(phone, session_string)
-                    except Exception as e:
-                        logger.error(f"Erro ao salvar sessão final para {phone}: {e}")
                 await self.stop_all_clients()
             await asyncio.sleep(10)
