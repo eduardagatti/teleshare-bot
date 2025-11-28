@@ -3,8 +3,9 @@ import logging
 import asyncio
 import os
 import time
+import re  # <--- Importante para o regex
 from datetime import datetime, timezone, timedelta
-from telethon import TelegramClient, functions, Button
+from telethon import TelegramClient, functions
 from telethon.sessions import StringSession
 from utils.storage import Storage
 from handlers.messages import setup_message_handlers
@@ -14,7 +15,7 @@ from dateutil.tz import gettz
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 28/11/2025: Versão com DEBUG DETALHADO DE BOTÕES
+# Atualizado em 28/11/2025: Versão Inline Syntax [[Texto | Link]]
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -116,6 +117,30 @@ class TeleShare:
         except Exception as e:
             logger.error(f"Erro no backup manual: {e}")
             return False
+    
+    # --- Função Auxiliar para processar a sintaxe [[Texto | URL]] ---
+    def process_text_links(self, text):
+        if not text: return ""
+        
+        # Regex para encontrar [[ Texto | URL ]]
+        # Captura grupo 1 (Texto) e grupo 2 (URL)
+        pattern = r'\[\[(.*?)\|(.*?)\]\]'
+        
+        def replace_link(match):
+            display_text = match.group(1).strip()
+            url = match.group(2).strip()
+            
+            # Garante que o link comece com http/https
+            if not url.startswith(('http://', 'https://')):
+                url = 'https://' + url
+                
+            # Retorna no formato Markdown do Telegram: [Texto](URL)
+            return f"[{display_text}]({url})"
+        
+        # Substitui todas as ocorrências
+        new_text = re.sub(pattern, replace_link, text)
+        return new_text
+    # --------------------------------------------------------------
 
     async def process_scheduled_messages(self):
         rondonia_tz = gettz("America/Porto_Velho")  # Ajustado para Rondônia (UTC-4)
@@ -146,9 +171,6 @@ class TeleShare:
                         schedule_time_rondonia = schedule_time.astimezone(rondonia_tz)
                         time_diff = (now_utc - schedule_time).total_seconds() / 60.0
                         
-                        # Debug leve para não poluir
-                        # logger.debug(f"ID {msg_id} Once: diff={time_diff}")
-
                         if 0 <= time_diff <= 30:
                             should_send = True
                             logger.info(f"Mensagem ID {msg_id} pronta para envio (diferença: {time_diff:.2f} min).")
@@ -185,72 +207,35 @@ class TeleShare:
                                 try:
                                     message_data = msg["message_data"]
                                     
-                                    # --- ÁREA DE DEBUG DE BOTÕES ---
-                                    raw_buttons = message_data.get("buttons", [])
-                                    logger.info(f"DEBUG ID {msg_id}: Conteúdo bruto de 'buttons' no banco: {raw_buttons}")
-
-                                    buttons = [
-                                        Button.url(btn["text"], btn["url"])
-                                        for btn in raw_buttons
-                                    ]
+                                    # 1. PROCESSAR TEXTO (Converter [[...]] em Links)
+                                    original_text = message_data.get("text", "") or ""
+                                    final_text = self.process_text_links(original_text)
                                     
-                                    if buttons:
-                                        logger.info(f"DEBUG ID {msg_id}: {len(buttons)} botões processados com sucesso.")
-                                    else:
-                                        logger.info(f"DEBUG ID {msg_id}: Nenhum botão foi criado (lista vazia).")
-                                    # -------------------------------
+                                    if original_text != final_text:
+                                        logger.info(f"ID {msg_id}: Links inline processados no texto.")
 
+                                    # 2. ENVIAR
                                     if message_data.get("media"):
+                                        # Se tem mídia (1 ou várias), envia junto com a legenda processada
                                         media_files = message_data["media"]
                                         
-                                        # CASO 1: ÁLBUM (Várias imagens)
-                                        if len(media_files) > 1:
-                                            logger.info(f"DEBUG ID {msg_id}: Detectado ÁLBUM com {len(media_files)} arquivos.")
-                                            
-                                            # Se tiver botões, a legenda vai na mensagem de texto separada
-                                            album_caption = None if buttons else message_data["text"]
-                                            
-                                            # 1. Envia as imagens
-                                            await client.send_file(
-                                                int(dest_id),
-                                                file=media_files,
-                                                caption=album_caption,
-                                                album=True
-                                            )
-                                            logger.info(f"Álbum (mídias) enviado para {dest_id}")
-                                            
-                                            # 2. Se houver botões, envia Texto + Botões separadamente
-                                            if buttons:
-                                                text_content = message_data["text"] if message_data["text"] else "Confira:"
-                                                logger.info(f"DEBUG ID {msg_id}: Enviando mensagem de texto separada com botões.")
-                                                await client.send_message(
-                                                    int(dest_id),
-                                                    text_content,
-                                                    buttons=buttons
-                                                )
-                                            else:
-                                                logger.info(f"DEBUG ID {msg_id}: Sem botões, pulando envio de texto separado.")
-
-                                        # CASO 2: IMAGEM ÚNICA
-                                        else:
-                                            logger.info(f"DEBUG ID {msg_id}: Detectada MÍDIA ÚNICA.")
-                                            file_to_send = media_files[0]
-                                            await client.send_file(
-                                                int(dest_id),
-                                                file=file_to_send,
-                                                caption=message_data["text"],
-                                                buttons=buttons if buttons else None,
-                                                album=False
-                                            )
-                                            logger.info(f"Mídia única enviada para {dest_id} (Botões anexados: {'Sim' if buttons else 'Não'})")
+                                        # Correção para lista de 1 item (evita bug de álbum unitário)
+                                        file_to_send = media_files if len(media_files) > 1 else media_files[0]
+                                        
+                                        await client.send_file(
+                                            int(dest_id),
+                                            file=file_to_send,
+                                            caption=final_text,
+                                            force_document=False
+                                        )
+                                        logger.info(f"Mídia(s) com legenda enviada(s) para {dest_id}")
 
                                     else:
-                                        # CASO 3: APENAS TEXTO
-                                        logger.info(f"DEBUG ID {msg_id}: Detectada MENSAGEM DE TEXTO.")
+                                        # Apenas texto
                                         await client.send_message(
                                             int(dest_id),
-                                            message_data["text"],
-                                            buttons=buttons if buttons else None
+                                            final_text,
+                                            link_preview=True 
                                         )
                                         logger.info(f"Mensagem de texto enviada para {dest_id}")
 
@@ -287,7 +272,6 @@ class TeleShare:
                                     logger.error(f"Cliente {phone} não autorizado. Removendo...")
                                     if self.bot_client:
                                         try:
-                                            # Notificação opcional
                                             pass 
                                         except Exception as e:
                                             logger.error(f"Erro ao notificar usuário: {e}")

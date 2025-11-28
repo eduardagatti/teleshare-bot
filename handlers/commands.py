@@ -364,51 +364,50 @@ async def setup_command_handlers(client, storage, teleshare):
 
         if state["state"] == "waiting_schedule_type":
             try:
-                # Remover separadores extras como '|' e espaços adicionais
                 message = message.strip().replace('|', '')
                 parts = message.lower().split()
                 logger.debug(f"Processando mensagem: '{message}', partes: {parts}")
                 if len(parts) < 2:
                     raise ValueError("Formato inválido: falta data ou hora")
                 schedule_type = parts[0]
-                rondonia_tz = gettz("America/Porto_Velho")  # Ajustado para Rondônia (UTC-4)
+                rondonia_tz = gettz("America/Porto_Velho")
                 if schedule_type == "once":
                     if len(parts) != 3:
-                        raise ValueError("Formato inválido para agendamento único. Use: once DD/MM/YYYY HH:MM (ex.: once 20/05/2025 14:00)")
+                        raise ValueError("Formato inválido para agendamento único. Use: once DD/MM/YYYY HH:MM")
                     date_str = parts[1]
                     time_str = parts[2]
-                    # Parsear o horário no fuso de Rondônia
                     schedule_time = datetime.strptime(f"{date_str} {time_str}", "%d/%m/%Y %H:%M")
                     if schedule_time.tzinfo is None:
                         schedule_time = schedule_time.replace(tzinfo=rondonia_tz)
-                    # Converter para UTC para armazenamento
                     schedule_time_utc = schedule_time.astimezone(timezone.utc)
-                    # Converter de volta para Rondônia para exibição
                     schedule_time_rondonia = schedule_time_utc.astimezone(rondonia_tz)
                     state["schedule_type"] = "once"
                     state["schedule_time"] = schedule_time_utc
                     state["daily_time"] = None
-                    logger.debug(f"Agendando mensagem 'once' para {schedule_time} Rondônia ({schedule_time_utc} UTC)")
                     time_display = schedule_time_rondonia.strftime('%d/%m/%Y %H:%M')
                     time_zone_display = "Rondônia (UTC-4)"
                 elif schedule_type == "daily":
                     if len(parts) != 2:
-                        raise ValueError("Formato inválido para agendamento diário. Use: daily HH:MM (ex.: daily 15:00)")
+                        raise ValueError("Formato inválido para agendamento diário. Use: daily HH:MM")
                     time_str = parts[1]
                     daily_time = datetime.strptime(time_str, "%H:%M").time()
                     state["schedule_type"] = "daily"
                     state["schedule_time"] = None
                     state["daily_time"] = daily_time
-                    logger.debug(f"Agendando mensagem 'daily' para {daily_time}")
                     time_display = daily_time.strftime('%H:%M')
                     time_zone_display = "Rondônia (UTC-4)"
                 else:
                     raise ValueError("Tipo de agendamento inválido. Use 'once' ou 'daily'.")
+                
+                # NOVA INSTRUÇÃO SOBRE LINKS EMBUTIDOS
                 await event.respond(
                     f"Tipo de agendamento '{schedule_type}' salvo. Horário: {time_display} {time_zone_display}.\n\n"
                     "Envie a mensagem a ser agendada (texto, imagem, vídeo, etc.).\n"
-                    "Para múltiplas mídias, envie-as em sequência e finalize com /done.\n"
-                    "Você também pode adicionar uma legenda enviando texto antes das mídias."
+                    "Para múltiplas mídias, envie-as em sequência e finalize com /done.\n\n"
+                    "💡 **Dica de Links:** Se quiser adicionar links/botões, use o formato:\n"
+                    "`[[Texto do Botão | link.com]]`\n"
+                    "Pode colocar quantos quiser, em qualquer lugar do texto!\n\n"
+                    "Exemplo: `Olá! [[Clique Aqui | google.com]] veja isso!`"
                 )
                 user_states[user_id]["state"] = "waiting_schedule_message"
                 user_states[user_id]["message_data"] = {"text": "", "media": [], "buttons": []}
@@ -418,8 +417,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     f"Erro ao processar tipo de agendamento: {str(e)}\n\n"
                     "Formato esperado:\n"
                     "- once DD/MM/YYYY HH:MM (ex.: once 20/05/2025 14:00)\n"
-                    "- daily HH:MM (ex.: daily 15:00)\n"
-                    "Evite usar separadores adicionais como '|'"
+                    "- daily HH:MM (ex.: daily 15:00)"
                 )
             return
 
@@ -429,25 +427,8 @@ async def setup_command_handlers(client, storage, teleshare):
                     await event.respond("Nenhuma mensagem ou mídia fornecida. Operação cancelada.")
                     del user_states[user_id]
                     return
-                await event.respond(
-                    "Deseja adicionar botões com links à mensagem?\n"
-                    "Envie no formato: Texto do Botão | URL\n"
-                    "Exemplo: Visitar Site | https://example.com\n"
-                    "Envie uma linha por botão. Envie /done quando terminar ou /skip para pular."
-                )
-                user_states[user_id]["state"] = "waiting_schedule_buttons"
-                return
-            if event.message.text:
-                state["message_data"]["text"] = event.message.text
-                await event.respond("Texto da mensagem salvo. Envie mídias ou /done para finalizar.")
-            if event.message.media:
-                media_path = await event.message.download_media()
-                state["message_data"]["media"].append(media_path)
-                await event.respond(f"Mídia adicionada. Total: {len(state['message_data']['media'])}. Envie mais mídias ou /done para finalizar.")
-            return
-
-        if state["state"] == "waiting_schedule_buttons":
-            if message.lower() == '/done' or message.lower() == '/skip':
+                
+                # SALVAMENTO IMEDIATO (Sem perguntar por botões extras)
                 scheduled_id = teleshare.session_storage.save_scheduled_message(
                     state["phone"],
                     state["redirection_ids"],
@@ -457,7 +438,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["daily_time"]
                 )
                 if scheduled_id:
-                    rondonia_tz = gettz("America/Porto_Velho")  # Ajustado para Rondônia
+                    rondonia_tz = gettz("America/Porto_Velho")
                     if state["schedule_type"] == "once":
                         schedule_time_rondonia = state["schedule_time"].astimezone(rondonia_tz)
                         time_str = schedule_time_rondonia.strftime('%d/%m/%Y %H:%M Rondônia (UTC-4)')
@@ -468,27 +449,22 @@ async def setup_command_handlers(client, storage, teleshare):
                     await event.respond("Erro ao salvar mensagem agendada.")
                 del user_states[user_id]
                 return
-            try:
-                parts = message.split('|')
-                if len(parts) != 2:
-                    raise ValueError("Formato inválido para botão")
-                button_text = parts[0].strip()
-                button_url = parts[1].strip()
-                if not button_url.startswith('http'):
-                    button_url = f"https://{button_url}"
-                state["message_data"]["buttons"].append({"text": button_text, "url": button_url})
-                await event.respond(f"Botão '{button_text}' adicionado. Envie mais botões ou /done para finalizar.")
-            except Exception as e:
-                await event.respond(f"Erro ao processar botão: {str(e)}\nFormato esperado: Texto do Botão | URL")
+
+            if event.message.text:
+                state["message_data"]["text"] = event.message.text
+                await event.respond("Texto salvo. Envie mídias se houver, ou /done para finalizar.")
+            if event.message.media:
+                media_path = await event.message.download_media()
+                state["message_data"]["media"].append(media_path)
+                await event.respond(f"Mídia adicionada. Total: {len(state['message_data']['media'])}. Envie mais ou /done.")
             return
 
     @client.on(events.NewMessage(pattern='/start'))
     async def start_command(event):
         await event.respond(
             "Bem-vindo ao TeleShare! 📱\n\n"
-            "Este bot permite configurar redirecionamentos automáticos de mensagens entre chats.\n\n"
+            "Este bot permite configurar redirecionamentos automáticos e agendamentos.\n\n"
             "Use /help para ver a lista de comandos disponíveis."
-            "⚠️ **Aviso**: Este bot não suporta mensagens com recursos do Telegram Premium (ex.: emojis animados, efeitos premium, etc.).\n"
         )
 
     @client.on(events.NewMessage(pattern='/schedule_list'))
@@ -506,7 +482,7 @@ async def setup_command_handlers(client, storage, teleshare):
         if not scheduled:
             await event.respond("Nenhuma mensagem agendada encontrada.")
             return
-        rondonia_tz = gettz("America/Porto_Velho")  # Ajustado para Rondônia
+        rondonia_tz = gettz("America/Porto_Velho")
         response = "Mensagens agendadas:\n\n"
         for msg in scheduled:
             time_str = ""
@@ -515,13 +491,15 @@ async def setup_command_handlers(client, storage, teleshare):
                 time_str = schedule_time_rondonia.strftime('%d/%m/%Y %H:%M Rondônia (UTC-4)')
             elif msg["schedule_type"] == "daily" and msg["daily_time"]:
                 time_str = msg["daily_time"].strftime('%H:%M Rondônia (UTC-4)')
+            
+            text_preview = msg['message_data'].get('text', '')[:50] + "..." if len(msg['message_data'].get('text', '')) > 50 else msg['message_data'].get('text', '')
+            
             response += (f"ID: {msg['id']}\n"
                          f"Tipo: {msg['schedule_type']}\n"
                          f"Horário: {time_str}\n"
                          f"Redirecionamentos: {', '.join(msg['redirection_ids'])}\n"
-                         f"Texto: {msg['message_data'].get('text', '')}\n"
+                         f"Texto: {text_preview}\n"
                          f"Mídias: {len(msg['message_data'].get('media', []))}\n"
-                         f"Botões: {len(msg['message_data'].get('buttons', []))}\n"
                          f"Ativa: {'Sim' if msg['active'] else 'Não'}\n\n")
         await event.respond(response)
 
