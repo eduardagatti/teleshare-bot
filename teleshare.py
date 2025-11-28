@@ -14,7 +14,7 @@ from dateutil.tz import gettz
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 09/05/2025 para usar fuso horário de Rondônia (America/Porto_Velho)
+# Atualizado em 28/11/2025 para corrigir envio de botões em álbuns e fuso horário de Rondônia
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -202,24 +202,64 @@ class TeleShare:
                                         Button.url(btn["text"], btn["url"])
                                         for btn in message_data.get("buttons", [])
                                     ]
+                                    
+                                    # Lógica inteligente para envio de mídia com botões
                                     if message_data.get("media"):
-                                        sent_message = await client.send_file(
-                                            int(dest_id),
-                                            file=message_data["media"],
-                                            caption=message_data["text"],
-                                            buttons=buttons if buttons else None,
-                                            album=len(message_data["media"]) > 1
-                                        )
-                                        logger.info(f"Mensagem agendada ID {msg_id} enviada para {dest_id} via {redir_id}")
+                                        media_files = message_data["media"]
+                                        
+                                        # CASO 1: ÁLBUM (Várias imagens)
+                                        if len(media_files) > 1:
+                                            # O Telegram NÃO suporta botões anexados diretamente em álbuns.
+                                            # Estratégia: Enviar o álbum e depois o texto com botões.
+                                            
+                                            # Se tiver botões, a legenda vai na mensagem de texto (para ficar junto do botão).
+                                            # Se não tiver botões, a legenda vai no álbum mesmo.
+                                            album_caption = None if buttons else message_data["text"]
+                                            
+                                            # 1. Envia as imagens (Pack)
+                                            await client.send_file(
+                                                int(dest_id),
+                                                file=media_files,
+                                                caption=album_caption,
+                                                album=True
+                                            )
+                                            
+                                            # 2. Se houver botões, envia o Texto + Botões separadamente
+                                            if buttons:
+                                                # Garante que tem algum texto para acompanhar o botão
+                                                text_content = message_data["text"] if message_data["text"] else "Confira:"
+                                                await client.send_message(
+                                                    int(dest_id),
+                                                    text_content,
+                                                    buttons=buttons
+                                                )
+                                            logger.info(f"Álbum agendado ID {msg_id} enviado para {dest_id} via {redir_id}")
+
+                                        # CASO 2: IMAGEM ÚNICA
+                                        else:
+                                            # Aqui o Telegram aceita tudo junto: Foto + Legenda + Botão
+                                            file_to_send = media_files[0] # Pega o arquivo de dentro da lista
+                                            await client.send_file(
+                                                int(dest_id),
+                                                file=file_to_send,
+                                                caption=message_data["text"],
+                                                buttons=buttons if buttons else None,
+                                                album=False
+                                            )
+                                            logger.info(f"Mídia única agendada ID {msg_id} enviada para {dest_id} via {redir_id}")
+
                                     else:
-                                        sent_message = await client.send_message(
+                                        # CASO 3: APENAS TEXTO
+                                        await client.send_message(
                                             int(dest_id),
                                             message_data["text"],
                                             buttons=buttons if buttons else None
                                         )
-                                        logger.info(f"Mensagem agendada ID {msg_id} enviada para {dest_id} via {redir_id}")
+                                        logger.info(f"Mensagem de texto agendada ID {msg_id} enviada para {dest_id} via {redir_id}")
+
                                 except Exception as e:
                                     logger.error(f"Erro ao enviar mensagem agendada ID {msg_id} para {dest_id}: {e}")
+                        
                         # Atualizar last_sent para mensagens daily
                         if msg["schedule_type"] == "daily":
                             self.session_storage.update_last_sent(msg_id, now_utc)
