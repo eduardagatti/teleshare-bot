@@ -12,17 +12,17 @@ from handlers.messages import setup_message_handlers
 from handlers.commands import setup_command_handlers
 from session_storage import SessionStorage
 from dateutil.tz import gettz
-# Importação das Entidades do Telethon
 from telethon.tl.types import (
     MessageEntityBold, MessageEntityItalic, MessageEntityStrike, 
     MessageEntityUnderline, MessageEntityCode, MessageEntityPre, 
     MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntityMention,
-    MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand
+    MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand,
+    MessageEntitySpoiler
 )
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 28/11/2025: Correção de Conflito (Markdown vs Premium Emojis)
+# Atualizado em 28/11/2025: Correção de Offset UTF-16 para Emojis e Links
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -125,69 +125,97 @@ class TeleShare:
             logger.error(f"Erro no backup manual: {e}")
             return False
 
-    # --- Função Mágica: Reconstrói Entidades e Processa Links sem Markdown ---
-    def reconstruct_entities_with_links(self, text, json_entities):
+    # --- Função Auxiliar: Contagem de caracteres compatível com Telegram (UTF-16) ---
+    def len_utf16(self, text):
+        return len(text.encode('utf-16-le')) // 2
+
+    # --- Processamento com Correção Matemática de Offsets ---
+    def process_text_and_entities(self, text, json_entities):
         if not text: return "", []
         
-        # 1. Deserializar entidades salvas no banco (Ex: Emojis Premium, Negrito Original)
-        original_entities = []
+        # 1. Reconstruir entidades originais
+        entities = []
         if json_entities:
             for ent in json_entities:
                 try:
                     if ent['type'] == 'MessageEntityCustomEmoji':
-                        original_entities.append(MessageEntityCustomEmoji(ent['offset'], ent['length'], int(ent['document_id'])))
+                        entities.append(MessageEntityCustomEmoji(ent['offset'], ent['length'], int(ent['document_id'])))
                     elif ent['type'] == 'MessageEntityBold':
-                        original_entities.append(MessageEntityBold(ent['offset'], ent['length']))
+                        entities.append(MessageEntityBold(ent['offset'], ent['length']))
                     elif ent['type'] == 'MessageEntityItalic':
-                        original_entities.append(MessageEntityItalic(ent['offset'], ent['length']))
+                        entities.append(MessageEntityItalic(ent['offset'], ent['length']))
                     elif ent['type'] == 'MessageEntityStrike':
-                        original_entities.append(MessageEntityStrike(ent['offset'], ent['length']))
+                        entities.append(MessageEntityStrike(ent['offset'], ent['length']))
                     elif ent['type'] == 'MessageEntityUnderline':
-                        original_entities.append(MessageEntityUnderline(ent['offset'], ent['length']))
+                        entities.append(MessageEntityUnderline(ent['offset'], ent['length']))
+                    elif ent['type'] == 'MessageEntitySpoiler':
+                        entities.append(MessageEntitySpoiler(ent['offset'], ent['length']))
                     elif ent['type'] == 'MessageEntityCode':
-                        original_entities.append(MessageEntityCode(ent['offset'], ent['length']))
+                        entities.append(MessageEntityCode(ent['offset'], ent['length']))
                     elif ent['type'] == 'MessageEntityPre':
-                        original_entities.append(MessageEntityPre(ent['offset'], ent['length'], ent.get('language', '')))
+                        entities.append(MessageEntityPre(ent['offset'], ent['length'], ent.get('language', '')))
                     elif ent['type'] == 'MessageEntityTextUrl':
-                        original_entities.append(MessageEntityTextUrl(ent['offset'], ent['length'], ent['url']))
-                    # Adicionar outros tipos se necessário
+                        entities.append(MessageEntityTextUrl(ent['offset'], ent['length'], ent['url']))
                 except Exception as e:
-                    logger.error(f"Erro ao reconstruir entidade {ent['type']}: {e}")
-        
-        # 2. Encontrar tags [[texto|link]] e processar
+                    logger.error(f"Erro ao reconstruir entidade {ent.get('type')}: {e}")
+
+        # 2. Substituição de Links com Cálculo UTF-16
         pattern = r'\[\[(.*?)\|(.*?)\]\]'
         matches = list(re.finditer(pattern, text))
         
         final_text = text
-        final_entities = list(original_entities) # Começa com as entidades originais
-        
-        # Iteramos de trás para frente para não quebrar os índices
+        # Trabalhamos em uma cópia das entidades para não corromper durante o loop
+        final_entities = list(entities)
+
+        # Iteramos de trás para frente para manter a integridade dos índices anteriores
         for match in reversed(matches):
-            start, end = match.span()
+            start_py, end_py = match.span() # Índices Python
+            
+            # Textos
+            match_str = text[start_py:end_py]
             display_text = match.group(1).strip()
             url = match.group(2).strip()
             if not url.startswith(('http://', 'https://')): url = 'https://' + url
             
-            # Substituir no texto
-            prefix = final_text[:start]
-            suffix = final_text[end:]
-            final_text = prefix + display_text + suffix
+            # Substituição no Texto
+            final_text = final_text[:start_py] + display_text + final_text[end_py:]
             
-            # Calcular a diferença de tamanho (negativa pois [[..]] é maior que o texto)
-            diff = len(display_text) - (end - start)
+            # --- CÁLCULO DE OFFSETS EM UTF-16 (A CORREÇÃO CRUCIAL) ---
+            # O Telegram usa offsets UTF-16. O Python usa offsets de caracteres Unicode.
+            # Precisamos converter para saber onde estamos "na visão do Telegram".
             
-            # Ajustar entidades existentes que estão APÓS este ponto
-            for ent in final_entities:
-                if ent.offset >= end:
-                    ent.offset += diff
+            # Posição inicial do link em UTF-16 (baseado no texto ATUAL antes da troca)
+            # Nota: Como estamos indo de trás pra frente, o texto antes de 'start_py' é original.
+            start_utf16 = self.len_utf16(final_text[:start_py])
             
-            # Remover entidades que estavam DENTRO da tag substituída (evita bugs)
-            final_entities = [e for e in final_entities if not (e.offset >= start and e.offset < end)]
+            # Comprimento da tag original em UTF-16
+            len_original_utf16 = self.len_utf16(match_str)
             
-            # Adicionar a nova entidade de Link (TextUrl)
-            # O offset é 'start' porque é onde o display_text começa
-            final_entities.append(MessageEntityTextUrl(start, len(display_text), url))
+            # Comprimento do novo texto em UTF-16
+            len_new_utf16 = self.len_utf16(display_text)
+            
+            # Diferença (Delta) para ajustar entidades seguintes
+            diff_utf16 = len_new_utf16 - len_original_utf16
+            
+            # Ponto de corte em UTF-16 (onde terminava a tag original)
+            end_utf16_threshold = start_utf16 + len_original_utf16
 
+            # Ajustar entidades que estão APÓS a substituição
+            for ent in final_entities:
+                # Se a entidade começa depois ou exatamente onde a tag terminava
+                if ent.offset >= end_utf16_threshold:
+                    ent.offset += diff_utf16
+                
+                # Se a entidade estava DENTRO da tag (conflito), removemos para não crashar
+                elif ent.offset >= start_utf16 and (ent.offset + ent.length) <= end_utf16_threshold:
+                    ent.length = 0 # Marca para remoção
+            
+            # Criar a nova entidade de Link
+            final_entities.append(MessageEntityTextUrl(start_utf16, len_new_utf16, url))
+
+        # Limpeza final
+        final_entities = [e for e in final_entities if e.length > 0]
+        
         return final_text, final_entities
 
     async def process_scheduled_messages(self):
@@ -251,20 +279,23 @@ class TeleShare:
                                     original_text = message_data.get("text", "") or ""
                                     json_entities = message_data.get("entities", [])
                                     
-                                    # 1. Processamento Inteligente (Links + Emojis)
-                                    final_text, final_entities = self.reconstruct_entities_with_links(original_text, json_entities)
+                                    # Processamento com Correção UTF-16
+                                    final_text, final_entities = self.process_text_and_entities(original_text, json_entities)
                                     
-                                    # 2. Retrocompatibilidade com botões antigos (adiciona ao fim)
+                                    # Retrocompatibilidade de botões antigos
                                     raw_buttons = message_data.get("buttons", [])
                                     if raw_buttons:
                                         for btn in raw_buttons:
                                             btn_text = f"\n\n🔗 {btn['text']}"
-                                            start_pos = len(final_text) + 3 # +3 por causa do \n\n🔗
+                                            # Cálculo manual UTF-16 para o anexo
+                                            start_pos_utf16 = self.len_utf16(final_text)
                                             final_text += btn_text
-                                            final_entities.append(MessageEntityTextUrl(start_pos, len(btn['text']), btn['url']))
-                                            logger.info(f"ID {msg_id}: Botão convertido em entidade de link.")
+                                            link_len_utf16 = self.len_utf16(f"🔗 {btn['text']}") - self.len_utf16("🔗 ") # Pega só o texto
+                                            # Ajuste fino: offset do link começa depois do emoji e espaço
+                                            actual_link_start = start_pos_utf16 + self.len_utf16("\n\n🔗 ")
+                                            final_entities.append(MessageEntityTextUrl(actual_link_start, self.len_utf16(btn['text']), btn['url']))
 
-                                    # 3. Envio (SEM parse_mode='md' para não quebrar emojis)
+                                    # Envio com parse_mode=None para respeitar nossas entidades manuais
                                     if message_data.get("media"):
                                         media_files = message_data["media"]
                                         file_to_send = media_files if len(media_files) > 1 else media_files[0]
@@ -273,16 +304,18 @@ class TeleShare:
                                             int(dest_id),
                                             file=file_to_send,
                                             caption=final_text,
-                                            formatting_entities=final_entities, # Entidades Manuais
-                                            force_document=False
+                                            formatting_entities=final_entities,
+                                            force_document=False,
+                                            parse_mode=None
                                         )
                                         logger.info(f"Mídia(s) enviada(s) para {dest_id}")
                                     else:
                                         await client.send_message(
                                             int(dest_id),
                                             final_text,
-                                            formatting_entities=final_entities, # Entidades Manuais
-                                            link_preview=True
+                                            formatting_entities=final_entities,
+                                            link_preview=True,
+                                            parse_mode=None
                                         )
                                         logger.info(f"Texto enviado para {dest_id}")
 
