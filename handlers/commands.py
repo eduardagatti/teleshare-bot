@@ -448,7 +448,8 @@ async def setup_command_handlers(client, storage, teleshare):
                 return
 
             if event.message.text:
-                state["message_data"]["text"] = event.message.text
+                # --- CORREÇÃO CRUCIAL: Usar raw_text para evitar markdown duplo ---
+                state["message_data"]["text"] = event.message.raw_text
                 
                 # --- CAPTURA DE ENTIDADES (EMOJIS PREMIUM) ---
                 if event.message.entities:

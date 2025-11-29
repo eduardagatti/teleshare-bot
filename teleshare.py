@@ -12,6 +12,7 @@ from handlers.messages import setup_message_handlers
 from handlers.commands import setup_command_handlers
 from session_storage import SessionStorage
 from dateutil.tz import gettz
+# Importação das Entidades do Telethon
 from telethon.tl.types import (
     MessageEntityBold, MessageEntityItalic, MessageEntityStrike, 
     MessageEntityUnderline, MessageEntityCode, MessageEntityPre, 
@@ -22,7 +23,7 @@ from telethon.tl.types import (
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 28/11/2025: Correção de Offset UTF-16 para Emojis e Links
+# Atualizado em 28/11/2025: Correção Final - Raw Text + Manual Entity Processing
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -181,11 +182,8 @@ class TeleShare:
             final_text = final_text[:start_py] + display_text + final_text[end_py:]
             
             # --- CÁLCULO DE OFFSETS EM UTF-16 (A CORREÇÃO CRUCIAL) ---
-            # O Telegram usa offsets UTF-16. O Python usa offsets de caracteres Unicode.
-            # Precisamos converter para saber onde estamos "na visão do Telegram".
             
             # Posição inicial do link em UTF-16 (baseado no texto ATUAL antes da troca)
-            # Nota: Como estamos indo de trás pra frente, o texto antes de 'start_py' é original.
             start_utf16 = self.len_utf16(final_text[:start_py])
             
             # Comprimento da tag original em UTF-16
@@ -279,23 +277,21 @@ class TeleShare:
                                     original_text = message_data.get("text", "") or ""
                                     json_entities = message_data.get("entities", [])
                                     
-                                    # Processamento com Correção UTF-16
+                                    # 1. Processamento Inteligente (Links + Emojis + Formatação)
                                     final_text, final_entities = self.process_text_and_entities(original_text, json_entities)
                                     
-                                    # Retrocompatibilidade de botões antigos
+                                    # 2. Retrocompatibilidade com botões antigos
                                     raw_buttons = message_data.get("buttons", [])
                                     if raw_buttons:
                                         for btn in raw_buttons:
                                             btn_text = f"\n\n🔗 {btn['text']}"
-                                            # Cálculo manual UTF-16 para o anexo
                                             start_pos_utf16 = self.len_utf16(final_text)
                                             final_text += btn_text
-                                            link_len_utf16 = self.len_utf16(f"🔗 {btn['text']}") - self.len_utf16("🔗 ") # Pega só o texto
-                                            # Ajuste fino: offset do link começa depois do emoji e espaço
+                                            link_len_utf16 = self.len_utf16(f"🔗 {btn['text']}") - self.len_utf16("🔗 ")
                                             actual_link_start = start_pos_utf16 + self.len_utf16("\n\n🔗 ")
                                             final_entities.append(MessageEntityTextUrl(actual_link_start, self.len_utf16(btn['text']), btn['url']))
 
-                                    # Envio com parse_mode=None para respeitar nossas entidades manuais
+                                    # 3. Envio (SEM parse_mode='md')
                                     if message_data.get("media"):
                                         media_files = message_data["media"]
                                         file_to_send = media_files if len(media_files) > 1 else media_files[0]
@@ -304,20 +300,20 @@ class TeleShare:
                                             int(dest_id),
                                             file=file_to_send,
                                             caption=final_text,
-                                            formatting_entities=final_entities,
+                                            formatting_entities=final_entities, # Entidades Manuais
                                             force_document=False,
                                             parse_mode=None
                                         )
-                                        logger.info(f"Mídia(s) enviada(s) para {dest_id}")
+                                        logger.info(f"Mídia(s) com entidades enviada(s) para {dest_id}")
                                     else:
                                         await client.send_message(
                                             int(dest_id),
                                             final_text,
-                                            formatting_entities=final_entities,
+                                            formatting_entities=final_entities, # Entidades Manuais
                                             link_preview=True,
                                             parse_mode=None
                                         )
-                                        logger.info(f"Texto enviado para {dest_id}")
+                                        logger.info(f"Texto com entidades enviado para {dest_id}")
 
                                 except Exception as e:
                                     logger.error(f"Erro ao enviar ID {msg_id} para {dest_id}: {e}")
