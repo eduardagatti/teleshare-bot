@@ -9,6 +9,15 @@ from telethon.tl.custom import Message
 from collections import defaultdict
 import asyncio
 
+# Importação CRUCIAL das entidades para reconstrução correta
+from telethon.tl.types import (
+    MessageEntityBold, MessageEntityItalic, MessageEntityStrike,
+    MessageEntityUnderline, MessageEntityCode, MessageEntityPre,
+    MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntitySpoiler,
+    MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand,
+    MessageEntityMention
+)
+
 logger = logging.getLogger(__name__)
 
 # Dicionário para rastrear mensagens redirecionadas: {chat_origem: {msg_id_origem: {chat_destino: msg_id_destino}}}
@@ -110,40 +119,48 @@ async def add_watermark_to_image(image_data, watermark_text):
         output.seek(0)
         return output
 
-# Função para ajustar entidades após transformações de texto
+# Função CORRIGIDA para ajustar entidades após transformações de texto
 async def adjust_entities(original_text, transformed_text, entities):
     """Ajusta as entidades (ex.: negrito) após transformações no texto"""
     if not entities or original_text == transformed_text:
         return entities
     
-    # Remover caracteres de formatação do texto original para cálculo correto
-    clean_text = original_text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
-    
-    # Se o texto transformado é igual ao original sem formatação, ajustar entidades
-    if clean_text == transformed_text:
-        adjusted = []
-        for entity in entities:
-            entity_text = original_text[entity.offset:entity.offset + entity.length]
-            clean_entity_text = entity_text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
-            # Encontrar a posição no texto limpo
-            new_offset = clean_text.find(clean_entity_text)
-            if new_offset != -1:
-                new_length = len(clean_entity_text)
-                adjusted.append(type(entity)(offset=new_offset, length=new_length))
-        return adjusted if adjusted else None
-    
-    # Caso o texto tenha sido transformado de outra forma, tentar ajustar proporcionalmente
     adjusted = []
+    
     for entity in entities:
-        entity_text = original_text[entity.offset:entity.offset + entity.length]
-        clean_entity_text = entity_text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
-        if clean_entity_text in transformed_text:
+        # Proteção para não crashar se o offset for inválido
+        if entity.offset >= len(original_text):
+            continue
+
+        entity_text = original_text[entity.offset : entity.offset + entity.length]
+        
+        # Tenta encontrar o texto da entidade no texto transformado
+        new_offset = transformed_text.find(entity_text)
+        new_length = len(entity_text)
+        
+        # Se não encontrar, tenta encontrar a versão "limpa" (sem markdown)
+        if new_offset == -1:
+            clean_entity_text = entity_text.replace('**', '').replace('__', '').replace('*', '').replace('_', '')
             new_offset = transformed_text.find(clean_entity_text)
             new_length = len(clean_entity_text)
-            adjusted.append(type(entity)(offset=new_offset, length=new_length))
-        else:
-            # Se não encontrar, ignorar a entidade
-            continue
+        
+        if new_offset != -1:
+            try:
+                # Recria a entidade correta copiando os atributos essenciais
+                # Isso corrige o erro "missing argument" para Emojis e Links
+                if isinstance(entity, MessageEntityCustomEmoji):
+                    new_ent = MessageEntityCustomEmoji(new_offset, new_length, entity.document_id)
+                elif isinstance(entity, MessageEntityTextUrl):
+                    new_ent = MessageEntityTextUrl(new_offset, new_length, entity.url)
+                elif isinstance(entity, MessageEntityPre):
+                    new_ent = MessageEntityPre(new_offset, new_length, entity.language)
+                else:
+                    # Para Bold, Italic, etc. que só precisam de offset e length
+                    new_ent = type(entity)(new_offset, new_length)
+                
+                adjusted.append(new_ent)
+            except Exception as e:
+                logger.error(f"Erro ao ajustar entidade {type(entity).__name__}: {e}")
     
     return adjusted if adjusted else None
 
