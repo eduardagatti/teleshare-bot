@@ -119,14 +119,18 @@ async def setup_message_handlers(client, storage):
                         caption = None
                         caption_entities = None
 
+                        # Legenda do álbum
                         for msg, _ in album_messages:
                             if msg.text:
-                                caption = msg.text
-                                caption_entities = msg.entities
-                                if config.get("transformations", {}).get("text"):
-                                    caption = await apply_text_transformations(msg.text, config["transformations"]["text"])
+                                if has_premium_features(msg) or msg.entities:
+                                    caption = msg.text
+                                    caption_entities = msg.entities
+                                else:
+                                    caption = await apply_text_transformations(msg.text, config.get("transformations", {}).get("text", {}))
+                                    caption_entities = msg.entities
                                 break
 
+                        # Mídias do álbum + watermark
                         for album_msg, _ in album_messages:
                             file = album_msg.media
                             if hasattr(album_msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
@@ -140,9 +144,11 @@ async def setup_message_handlers(client, storage):
                             caption=caption,
                             formatting_entities=caption_entities,
                             parse_mode=None,
-                            album=True
+                            album=True,
+                            reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
 
+                        # Registro IDs
                         sent_list = sent if isinstance(sent, list) else [sent]
                         for idx, (orig_msg, _) in enumerate(album_messages):
                             redirected_messages[chat_id][orig_msg.id] = redirected_messages[chat_id].get(orig_msg.id, {})
@@ -159,44 +165,47 @@ async def setup_message_handlers(client, storage):
             # ===================== MENSAGENS NORMAIS =====================
             for dest_id in config["destinations"]:
                 try:
-                    need_watermark = message.media and hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark")
-                    need_text_transform = config.get("transformations", {}).get("text") and message.text
+                    # Prepara texto e entidades (sempre preservados se existirem)
+                    target_text = message.text
+                    target_entities = message.entities
 
-                    # Se não precisa modificar nada → copy perfeito (preserva negrito real, emojis premium, links, tudo)
-                    if not need_watermark and not need_text_transform and not has_premium_features(message):  # copy funciona perfeito sem premium também
-                        sent_message = await message.copy(int(dest_id))
-                        logger.info(f"Mensagem copiada perfeitamente para {dest_id} (sem modificações)")
+                    # Aplica transformação de texto apenas se configurado e não for só formatação simples
+                    if config.get("transformations", {}).get("text") and message.text:
+                        target_text = await apply_text_transformations(message.text, config["transformations"]["text"])
 
-                    else:
-                        # Precisa de watermark ou transformação → envio manual (ainda preserva formatação/premium)
-                        file = message.media
-                        caption_text = message.text
+                    # Prepara arquivo (com watermark se necessário)
+                    file = message.media
+                    if message.media and hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
+                        img_bytes = await client.download_media(message.media, bytes)
+                        file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
 
-                        if need_watermark:
-                            img_bytes = await client.download_media(message.media, bytes)
-                            file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
-
-                        if need_text_transform:
-                            caption_text = await apply_text_transformations(message.text or "", config["transformations"]["text"])
-
+                    # Envio correto
+                    if message.media:
                         sent_message = await client.send_file(
                             int(dest_id),
                             file=file,
-                            caption=caption_text if caption_text else None,
-                            formatting_entities=message.entities,
+                            caption=target_text if target_text else None,
+                            formatting_entities=target_entities,
                             parse_mode=None,
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
-                        logger.info(f"Mensagem enviada com modificação (watermark ou transformação) para {dest_id}")
+                    else:
+                        sent_message = await client.send_message(
+                            int(dest_id),
+                            target_text or "",
+                            formatting_entities=target_entities,
+                            parse_mode=None,
+                            reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                        )
 
                     # Registro para delete/edit
                     redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(message.id, {})
                     redirected_messages[chat_id][message.id][dest_id] = sent_message.id
 
                 except Exception as e:
-                    logger.error(f"Erro ao enviar/copiar para {dest_id}: {e}")
+                    logger.error(f"Erro ao enviar mensagem para {dest_id}: {e}")
 
-    # Delete e Edit reutilizam a mesma lógica
+    # Delete e Edit reutilizam a mesma lógica perfeita
     @client.on(events.MessageDeleted)
     async def handle_deleted_message(event):
         chat_id = str(event.chat_id)
@@ -217,6 +226,6 @@ async def setup_message_handlers(client, storage):
 
     @client.on(events.MessageEdited)
     async def handle_edited_message(event):
-        await handle_new_message(event)  # mesma lógica, agora 100% correta
+        await handle_new_message(event)
 
     logger.info("Manipuladores de mensagens configurados com sucesso")
