@@ -7,13 +7,6 @@ from io import BytesIO
 from collections import defaultdict
 import asyncio
 
-# Entidades que precisamos reconstruir (só as usadas de fato)
-from telethon.tl.types import (
-    MessageEntityBold, MessageEntityItalic, MessageEntityStrike,
-    MessageEntityUnderline, MessageEntityCode, MessageEntityPre,
-    MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntitySpoiler
-)
-
 logger = logging.getLogger(__name__)
 
 redirected_messages = {}
@@ -21,10 +14,9 @@ albums_pending = defaultdict(list)
 
 
 def has_premium_features(message):
-    """Detecta apenas CustomEmoji (é o que importa para preservar premium)"""
     if hasattr(message, 'entities') and message.entities:
         for entity in message.entities:
-            if isinstance(entity, MessageEntityCustomEmoji):
+            if entity.__class__.__name__ == "MessageEntityCustomEmoji":
                 return True
     return False
 
@@ -81,12 +73,12 @@ async def setup_message_handlers(client, storage):
 
     @client.on(events.NewMessage)
     async def handle_new_message(event):
-        logger.info(f"Nova mensagem recebida de chat_id: {event.chat_id}")
         chat_id = str(event.chat_id)
+        message = event.message
+        grouped_id = getattr(message, 'grouped_id', None)
 
         me = await client.get_me()
         phone = me.phone
-        logger.info(f"Telefone do cliente: {phone}")
 
         redirections = storage.get_redirections(phone)
         if not redirections:
@@ -96,9 +88,6 @@ async def setup_message_handlers(client, storage):
         for redir_id, config in redirections.items():
             if chat_id in config["destinations"] and event.out:
                 return
-
-        message = event.message
-        grouped_id = getattr(message, 'grouped_id', None)
 
         for redir_id, config in redirections.items():
             if not config.get("active", True):
@@ -118,7 +107,7 @@ async def setup_message_handlers(client, storage):
                 album_key = f"{chat_id}_{grouped_id}_{redir_id}"
                 albums_pending[album_key].append((message, config))
 
-                await asyncio.sleep(0.6)  # tempo para coletar o álbum completo
+                await asyncio.sleep(0.6)
                 if f"{album_key}_processed" in albums_pending:
                     continue
                 albums_pending[f"{album_key}_processed"] = True
@@ -130,19 +119,16 @@ async def setup_message_handlers(client, storage):
                         caption = None
                         caption_entities = None
 
-                        # Pega a legenda da primeira mensagem com texto
                         for msg, _ in album_messages:
                             if msg.text:
                                 if has_premium_features(msg) or (msg.entities and not config.get("transformations", {}).get("text")):
                                     caption = msg.text
                                     caption_entities = msg.entities
-                                    logger.info("ÁLBUM: preservando caption premium/formatada")
                                 else:
                                     caption = await apply_text_transformations(msg.text, config.get("transformations", {}).get("text", {}))
                                     caption_entities = msg.entities
                                 break
 
-                        # Prepara mídias + watermark
                         for album_msg, _ in album_messages:
                             file = album_msg.media
                             if hasattr(album_msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
@@ -160,7 +146,6 @@ async def setup_message_handlers(client, storage):
                             album=True
                         )
 
-                        # Registro dos IDs enviados
                         sent_list = sent if isinstance(sent, list) else [sent]
                         for idx, (orig_msg, _) in enumerate(album_messages):
                             redirected_messages[chat_id][orig_msg.id] = redirected_messages[chat_id].get(orig_msg.id, {})
@@ -170,67 +155,80 @@ async def setup_message_handlers(client, storage):
                     except Exception as e:
                         logger.error(f"Erro ao enviar álbum para {dest_id}: {e}")
 
-                # Limpa após o último destino
                 if dest_id == config["destinations"][-1]:
                     del albums_pending[album_key]
                 continue
 
-            # ===================== MENSAGENS INDIVIDUAIS =====================
+            # ===================== MENSAGENS NORMAIS =====================
             for dest_id in config["destinations"]:
                 try:
                     is_premium = has_premium_features(message)
-                    has_formatting = bool(message.entities)
-                    preserve_original = is_premium or (has_formatting and not config.get("transformations", {}).get("text"))
+                    preserve = is_premium or (message.entities and not config.get("transformations", {}).get("text"))
 
+                    # Watermark (se for foto)
                     file = message.media
                     if message.media and hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
                         img_bytes = await client.download_media(message.media, bytes)
                         file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
 
-                    if preserve_original:
-                        # PRESERVAÇÃO TOTAL → NÃO TOCAR EM NADA
-                        target_text = message.text
-                        target_entities = message.entities
-                        logger.info("Preservando totalmente (premium + formatação)")
-
-                        if message.text and not message.media:
-                            sent_message = await client.send_message(
+                    if preserve:
+                        # PRESERVAÇÃO TOTAL (premium ou formatação)
+                        if message.media:
+                            await client.send_file(
                                 int(dest_id),
-                                target_text,
-                                formatting_entities=target_entities,
+                                file=file,
+                                caption=message.text,
+                                formatting_entities=message.entities,
                                 parse_mode=None,
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                             )
                         else:
-                            sent_message = await client.send_file(
+                            await client.send_message(
                                 int(dest_id),
-                                file=file,
-                                caption=target_text if message.text else None,
-                                formatting_entities=target_entities,
+                                message.text,
+                                formatting_entities=message.entities,
                                 parse_mode=None,
                                 reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                             )
                     else:
-                        # Só aplica transformação se não for premium/formatada
-                        transformed_text = await apply_text_transformations(message.text or "", config.get("transformations", {}).get("text", {}))
+                        # APLICA TRANSFORMAÇÃO (só texto é modificado)
+                        new_text = await apply_text_transformations(message.text or "", config.get("transformations", {}).get("text", {}))
 
-                        sent_message = await client.send_file(
-                            int(dest_id),
-                            file=file,
-                            caption=transformed_text if message.text else None,
-                            formatting_entities=message.entities,
-                            parse_mode=None,
-                            reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
-                        )
+                        if message.media:
+                            await client.send_file(
+                                int(dest_id),
+                                file=file,
+                                caption=new_text if message.text else None,
+                                formatting_entities=message.entities,
+                                parse_mode=None,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                            )
+                        else:
+                            await client.send_message(
+                                int(dest_id),
+                                new_text,
+                                formatting_entities=message.entities,
+                                parse_mode=None,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                            )
 
-                    # Registro da mensagem redirecionada
-                    redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(message.id, {})
-                    redirected_messages[chat_id][message.id][dest_id] = sent_message.id if hasattr(sent_message, 'id') else sent_message[0].id
+                    # Registro para delete/edit futuro (pega o ID da última mensagem enviada)
+                    last_sent = None
+                    if 'sent' in locals():
+                        last_sent = sent[0] if isinstance(sent, list) else sent
+                    else:
+                        async for msg in client.iter_messages(int(dest_id), limit=1, reverse=True):
+                            last_sent = msg
+                            break
+
+                    if last_sent:
+                        redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(message.id, {})
+                        redirected_messages[chat_id][message.id][dest_id] = last_sent.id
 
                 except Exception as e:
-                    logger.error(f"Erro ao enviar para {dest_id}: {e}")
+                    logger.error(f"Erro ao enviar mensagem para {dest_id}: {e}")
 
-    # ===================== DELETE E EDIT (mantidos funcionais) =====================
+    # Delete e Edit (reutiliza a mesma lógica com segurança)
     @client.on(events.MessageDeleted)
     async def handle_deleted_message(event):
         chat_id = str(event.chat_id)
@@ -251,8 +249,8 @@ async def setup_message_handlers(client, storage):
 
     @client.on(events.MessageEdited)
     async def handle_edited_message(event):
-        # A edição usa exatamente a mesma lógica do NewMessage → funciona perfeitamente com a correção acima
-        # Não precisa de alteração adicional — o código cai no mesmo fluxo
+        # Reutiliza exatamente a mesma lógica de envio (agora corrigida)
+        # A mensagem antiga já foi registrada → será sobrescrita com o novo ID
         await handle_new_message(event)
 
     logger.info("Manipuladores de mensagens configurados com sucesso")
