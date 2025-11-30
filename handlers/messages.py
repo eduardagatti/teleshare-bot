@@ -43,7 +43,7 @@ def len_utf16(text):
 def parse_markdown_manually(text):
     """
     Processa Markdown simples (Bold, Italic, Link) manualmente.
-    Retorna o texto LIMPO (sem **) e as entidades correspondentes.
+    Implementa a lógica exata de substituição e REAJUSTE de offsets do teleshare.py.
     """
     if not text:
         return "", []
@@ -63,27 +63,18 @@ def parse_markdown_manually(text):
         (r'`(.*?)`', MessageEntityCode),
     ]
 
-    # Processamos um padrão por vez para evitar conflitos de índices em uma única passada
-    # Isso é menos eficiente mas mais seguro para garantir que a limpeza de um não afete o outro incorretamente
-    # No entanto, para manter a lógica do teleshare.py e simplicidade, faremos a substituição acumulativa
-    
-    # IMPORTANTE: A lógica do teleshare.py itera sobre TODOS os matches de uma vez? 
-    # Não, lá ele foca em botões. Aqui precisamos processar o texto todo.
-    # A melhor abordagem para não se perder nos índices é processar o texto e reconstruí-lo.
-    
-    # Vamos usar a mesma estratégia reversa que funcionou no teleshare.py, mas iterando por tipo de entidade
-    
     for pattern_re, EntityClass in patterns:
+        # Encontra todas as ocorrências no texto ATUAL
         matches = list(re.finditer(pattern_re, final_text))
         
-        # Iteramos reverso para que a alteração do tamanho do texto à direita não afete os índices à esquerda
+        # Iteramos de trás para frente para manter a integridade dos índices à esquerda imediata
         for match in reversed(matches):
             start_py, end_py = match.span()
+            full_match_str = match.group(0)
             
             if EntityClass == MessageEntityTextUrl:
                 display_text = match.group(1)
                 url = match.group(2)
-                # Calcula tamanho do texto visível em UTF-16
                 ent_len_utf16 = len_utf16(display_text)
                 entity = MessageEntityTextUrl(0, ent_len_utf16, url)
             else:
@@ -91,32 +82,49 @@ def parse_markdown_manually(text):
                 ent_len_utf16 = len_utf16(display_text)
                 entity = EntityClass(0, ent_len_utf16)
 
-            # Substitui o texto marcado pelo texto limpo
-            final_text = final_text[:start_py] + display_text + final_text[end_py:]
-
-            # Calcula a posição inicial em UTF-16 no texto JÁ MODIFICADO (parcialmente)
-            # Como estamos indo do fim para o começo, o texto à esquerda (0 até start_py) ainda não foi alterado NESTE loop
-            # mas pode ter sido alterado em loops anteriores de outros patterns?
-            # Risco: Se tivermos `**bold** e __italic__`, processar bold muda o texto. 
-            # Se processarmos italic depois, os índices de italic obtidos no 're.finditer' inicial (antes do loop) estariam errados?
-            # SIM. Por isso, a cada substituição, precisamos re-escanear ou garantir que não haja sobreposição.
-            # Mas re-escanear é complexo.
-            
-            # SOLUÇÃO ROBUSTA SIMPLIFICADA:
-            # Assumimos que não há aninhamento complexo (ex: **bold [link](url)**) para este parser simples.
-            # O offset precisa ser calculado com base no texto final_text ATUAL.
-            
+            # --- CÁLCULO DE POSIÇÕES ANTES DA SUBSTITUIÇÃO ---
+            # Posição inicial onde a entidade vai ficar (baseado no texto atual antes do corte)
             start_utf16 = len_utf16(final_text[:start_py])
             entity.offset = start_utf16
             
+            # --- CÁLCULO DA DIFERENÇA DE TAMANHO (DELTA) ---
+            # Quanto o texto vai encolher (ou crescer) com essa substituição?
+            len_original_utf16 = len_utf16(full_match_str)
+            len_new_utf16 = len_utf16(display_text)
+            diff_utf16 = len_new_utf16 - len_original_utf16
+            
+            # Ponto de corte em UTF-16 (onde terminava a tag original)
+            end_utf16_threshold = start_utf16 + len_original_utf16
+
+            # --- SUBSTITUIÇÃO NO TEXTO ---
+            final_text = final_text[:start_py] + display_text + final_text[end_py:]
+            
+            # Adiciona a nova entidade
             entities.append(entity)
 
-    # Como processamos por tipos separadamente, o problema de índices inválidos ao alterar o texto persiste.
-    # Ex: Texto original: "A **B** C __D__"
-    # 1. Processa Bold: vira "A B C __D__". Entidade Bold criada ok.
-    # 2. Processa Italic: O regex vai buscar em "A B C __D__" (texto já alterado)? 
-    # Do jeito que fiz acima, o 're.finditer' roda no 'final_text' ATUAL a cada iteração do loop principal.
-    # Isso resolve o problema! A cada tipo de entidade, o texto base é atualizado.
+            # --- CRUCIAL: AJUSTAR ENTIDADES EXISTENTES ---
+            # Como alteramos o tamanho do texto, todas as entidades que estão 
+            # À DIREITA deste ponto precisam ser deslocadas pelo 'diff_utf16'.
+            # Isso inclui entidades criadas em iterações anteriores (outros patterns) 
+            # ou na mesma iteração (matches posteriores processados antes devido ao reversed).
+            
+            for ent in entities:
+                # Se a entidade é a própria que acabamos de criar, ignoramos (já está certa)
+                if ent is entity:
+                    continue
+                
+                # Se a entidade começa DEPOIS de onde cortamos, empurra ela
+                if ent.offset >= end_utf16_threshold:
+                    ent.offset += diff_utf16
+                
+                # Se a entidade estava DENTRO da área modificada (conflito), removemos
+                elif ent.offset >= start_utf16 and (ent.offset + ent.length) <= end_utf16_threshold:
+                    # Em teoria não deve acontecer se os markdowns não se sobrepõem, 
+                    # mas por segurança zeramos para filtrar depois
+                    ent.length = 0
+
+    # Limpeza final de entidades inválidas
+    entities = [e for e in entities if e.length > 0]
     
     return final_text, entities
 
@@ -145,7 +153,7 @@ async def apply_text_transformations(text, original_entities, transformations):
             prefix_raw = parts[0]
             suffix_raw = parts[1] if len(parts) > 1 else ""
 
-            # A. Parse Manual
+            # A. Parse Manual (Texto Limpo + Entidades)
             prefix_text, prefix_entities = parse_markdown_manually(prefix_raw)
             suffix_text, suffix_entities = parse_markdown_manually(suffix_raw)
 
@@ -159,15 +167,15 @@ async def apply_text_transformations(text, original_entities, transformations):
                 shifted_original_entities.append(ent)
             
             # D. Ajusta Sufixo
-            original_len_utf16 = len_utf16(result_text)
-            suffix_start_offset = offset_shift + original_len_utf16
+            # O offset começa após (Prefixo Limpo + Texto Original)
+            current_text_len = len_utf16(prefix_text + result_text)
             
             shifted_suffix_entities = []
             for ent in suffix_entities:
-                ent.offset += suffix_start_offset
+                ent.offset += current_text_len
                 shifted_suffix_entities.append(ent)
 
-            # E. Combina
+            # E. Combina Tudo
             result_text = prefix_text + result_text + suffix_text
             result_entities = prefix_entities + shifted_original_entities + shifted_suffix_entities
             
