@@ -1,5 +1,6 @@
 # handlers/messages.py
 import logging
+import copy
 from telethon import events
 from utils.filters import should_filter_message, filter_by_keyword
 from PIL import Image, ImageDraw, ImageFont
@@ -20,17 +21,56 @@ def has_premium_features(message):
                 return True
     return False
 
+# Função auxiliar para contar tamanho em UTF-16 (padrão do Telegram)
+def len_utf16(text):
+    return len(text.encode('utf-16-le')) // 2
 
-async def apply_text_transformations(text, transformations):
+async def apply_text_transformations(text, entities, transformations):
+    """
+    Aplica transformações ao texto e AJUSTA as entidades (formatação) para
+    que elas continuem na posição correta após a mudança do texto.
+    """
     if not text or not transformations:
-        return text
-    result = text
+        return text, entities
+
+    result_text = text
+    # Copia as entidades para não modificar a mensagem original em memória
+    result_entities = copy.deepcopy(entities) if entities else []
+
+    # 1. Substituições (Replacements)
+    # Nota: Substituições complexas podem desalinhar entidades se mudarem o tamanho do texto.
+    # Esta implementação foca principalmente em manter offsets para formatação (prefixo/sufixo).
     if "replacements" in transformations:
         for old, new in transformations["replacements"]:
-            result = result.replace(old, new)
+            # Se a substituição altera o tamanho do texto, idealmente deveríamos recalcular tudo.
+            # Como é complexo rastrear cada ocorrência e qual entidade ela afeta, 
+            # aqui aplicamos apenas a troca de texto. CUIDADO com replacements que mudam tamanho.
+            result_text = result_text.replace(old, new)
+
+    # 2. Formato (Template/Header/Footer) - AQUI é onde a maioria dos bugs ocorre
     if "format" in transformations:
-        result = transformations["format"].replace("[[Message.Text]]", result)
-    return result
+        template = transformations["format"]
+        if "[[Message.Text]]" in template:
+            # Separa o que vem antes (prefixo) e depois (sufixo)
+            parts = template.split("[[Message.Text]]")
+            prefix = parts[0]
+            
+            # Calcula o tamanho do prefixo em UTF-16 para ajustar os offsets
+            shift_amount = len_utf16(prefix)
+            
+            # Aplica o novo texto
+            result_text = template.replace("[[Message.Text]]", result_text)
+            
+            # Ajusta TODAS as entidades deslocando-as para a direita
+            if result_entities:
+                for ent in result_entities:
+                    ent.offset += shift_amount
+        else:
+            # Se o template não tem a variável, substitui tudo (perde formatação original)
+            result_text = template
+            result_entities = []
+
+    return result_text, result_entities
 
 
 async def add_watermark_to_image(image_data, watermark_text):
@@ -122,12 +162,15 @@ async def setup_message_handlers(client, storage):
                         # Legenda do álbum
                         for msg, _ in album_messages:
                             if msg.text:
-                                if has_premium_features(msg) or msg.entities:
-                                    caption = msg.text
-                                    caption_entities = msg.entities
-                                else:
-                                    caption = await apply_text_transformations(msg.text, config.get("transformations", {}).get("text", {}))
-                                    caption_entities = msg.entities
+                                # Processa texto E entidades juntos
+                                trans_config = config.get("transformations", {}).get("text", {})
+                                target_text, target_entities = await apply_text_transformations(
+                                    msg.text, 
+                                    msg.entities, 
+                                    trans_config
+                                )
+                                caption = target_text
+                                caption_entities = target_entities
                                 break
 
                         # Mídias do álbum + watermark
@@ -142,8 +185,8 @@ async def setup_message_handlers(client, storage):
                             int(dest_id),
                             file=files,
                             caption=caption,
-                            formatting_entities=caption_entities,
-                            parse_mode=None,
+                            formatting_entities=caption_entities, # Entidades corrigidas
+                            parse_mode=None, # Importante: None para usar as entidades manuais
                             album=True,
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
@@ -165,13 +208,14 @@ async def setup_message_handlers(client, storage):
             # ===================== MENSAGENS NORMAIS =====================
             for dest_id in config["destinations"]:
                 try:
-                    # Prepara texto e entidades (sempre preservados se existirem)
-                    target_text = message.text
-                    target_entities = message.entities
-
-                    # Aplica transformação de texto apenas se configurado e não for só formatação simples
-                    if config.get("transformations", {}).get("text") and message.text:
-                        target_text = await apply_text_transformations(message.text, config["transformations"]["text"])
+                    # Aplica transformação de texto E entidades
+                    # Se não houver transformação, retorna o original
+                    trans_config = config.get("transformations", {}).get("text", {})
+                    target_text, target_entities = await apply_text_transformations(
+                        message.text, 
+                        message.entities, 
+                        trans_config
+                    )
 
                     # Prepara arquivo (com watermark se necessário)
                     file = message.media
@@ -185,7 +229,7 @@ async def setup_message_handlers(client, storage):
                             int(dest_id),
                             file=file,
                             caption=target_text if target_text else None,
-                            formatting_entities=target_entities,
+                            formatting_entities=target_entities, # Entidades ajustadas
                             parse_mode=None,
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
@@ -193,7 +237,7 @@ async def setup_message_handlers(client, storage):
                         sent_message = await client.send_message(
                             int(dest_id),
                             target_text or "",
-                            formatting_entities=target_entities,
+                            formatting_entities=target_entities, # Entidades ajustadas
                             parse_mode=None,
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
