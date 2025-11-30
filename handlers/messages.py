@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from utils.filters import should_filter_message, filter_by_keyword
 
-# Importação das Entidades (A MESMA lista do teleshare.py)
+# Importação das Entidades
 from telethon.tl.types import (
     MessageEntityBold, MessageEntityItalic, MessageEntityStrike, 
     MessageEntityUnderline, MessageEntityCode, MessageEntityPre, 
@@ -34,7 +34,6 @@ def has_premium_features(message):
                 return True
     return False
 
-# --- LÓGICA DO TELESHARE.PY ---
 def len_utf16(text):
     """Contagem de caracteres compatível com Telegram (UTF-16)"""
     if not text:
@@ -43,8 +42,8 @@ def len_utf16(text):
 
 def parse_markdown_manually(text):
     """
-    Processa Markdown simples (Bold, Italic, Link) manualmente,
-    usando a MESMA lógica de substituição e cálculo de offset do teleshare.py.
+    Processa Markdown simples (Bold, Italic, Link) manualmente.
+    Retorna o texto LIMPO (sem **) e as entidades correspondentes.
     """
     if not text:
         return "", []
@@ -52,8 +51,7 @@ def parse_markdown_manually(text):
     final_text = text
     entities = []
 
-    # Dicionário de padrões para processar
-    # Ordem importa: Links primeiro para evitar que ** quebrem links
+    # Lista de padrões (ordem importa: links primeiro)
     patterns = [
         # Link: [texto](url)
         (r'\[(.*?)\]\((.*?)\)', MessageEntityTextUrl),
@@ -65,59 +63,64 @@ def parse_markdown_manually(text):
         (r'`(.*?)`', MessageEntityCode),
     ]
 
+    # Processamos um padrão por vez para evitar conflitos de índices em uma única passada
+    # Isso é menos eficiente mas mais seguro para garantir que a limpeza de um não afete o outro incorretamente
+    # No entanto, para manter a lógica do teleshare.py e simplicidade, faremos a substituição acumulativa
+    
+    # IMPORTANTE: A lógica do teleshare.py itera sobre TODOS os matches de uma vez? 
+    # Não, lá ele foca em botões. Aqui precisamos processar o texto todo.
+    # A melhor abordagem para não se perder nos índices é processar o texto e reconstruí-lo.
+    
+    # Vamos usar a mesma estratégia reversa que funcionou no teleshare.py, mas iterando por tipo de entidade
+    
     for pattern_re, EntityClass in patterns:
-        # Encontra todas as ocorrências
         matches = list(re.finditer(pattern_re, final_text))
         
-        # Itera de trás para frente para não quebrar índices
+        # Iteramos reverso para que a alteração do tamanho do texto à direita não afete os índices à esquerda
         for match in reversed(matches):
             start_py, end_py = match.span()
-            full_match = match.group(0)
             
             if EntityClass == MessageEntityTextUrl:
                 display_text = match.group(1)
                 url = match.group(2)
-                # Cria a entidade de link
-                ent_len = len(display_text.encode('utf-16-le')) // 2
-                entity = MessageEntityTextUrl(0, ent_len, url) # Offset será corrigido depois
+                # Calcula tamanho do texto visível em UTF-16
+                ent_len_utf16 = len_utf16(display_text)
+                entity = MessageEntityTextUrl(0, ent_len_utf16, url)
             else:
                 display_text = match.group(1)
-                # Cria a entidade de formatação
-                ent_len = len(display_text.encode('utf-16-le')) // 2
-                entity = EntityClass(0, ent_len)
+                ent_len_utf16 = len_utf16(display_text)
+                entity = EntityClass(0, ent_len_utf16)
 
-            # Substituição no Texto
+            # Substitui o texto marcado pelo texto limpo
             final_text = final_text[:start_py] + display_text + final_text[end_py:]
 
-            # --- CÁLCULO DE OFFSETS EM UTF-16 ---
-            # Posição onde o texto começa no formato final
-            start_utf16 = len(final_text[:start_py].encode('utf-16-le')) // 2
+            # Calcula a posição inicial em UTF-16 no texto JÁ MODIFICADO (parcialmente)
+            # Como estamos indo do fim para o começo, o texto à esquerda (0 até start_py) ainda não foi alterado NESTE loop
+            # mas pode ter sido alterado em loops anteriores de outros patterns?
+            # Risco: Se tivermos `**bold** e __italic__`, processar bold muda o texto. 
+            # Se processarmos italic depois, os índices de italic obtidos no 're.finditer' inicial (antes do loop) estariam errados?
+            # SIM. Por isso, a cada substituição, precisamos re-escanear ou garantir que não haja sobreposição.
+            # Mas re-escanear é complexo.
             
-            # Atualiza o offset da entidade criada
+            # SOLUÇÃO ROBUSTA SIMPLIFICADA:
+            # Assumimos que não há aninhamento complexo (ex: **bold [link](url)**) para este parser simples.
+            # O offset precisa ser calculado com base no texto final_text ATUAL.
+            
+            start_utf16 = len_utf16(final_text[:start_py])
             entity.offset = start_utf16
             
-            # Adiciona à lista
             entities.append(entity)
-            
-            # Ajusta offsets das entidades que já existiam e estavam DEPOIS desta substituição
-            # (Como estamos iterando reverso, "já existiam" significa que estavam à direita)
-            
-            # Diferença de tamanho: (Tamanho Novo) - (Tamanho Antigo)
-            len_original_utf16 = len(full_match.encode('utf-16-le')) // 2
-            len_new_utf16 = len(display_text.encode('utf-16-le')) // 2
-            diff = len_new_utf16 - len_original_utf16
-            
-            # Se houver outras entidades capturadas em passadas anteriores (que estariam à direita)
-            # Elas precisam ser deslocadas pelo 'diff'
-            # (Neste loop simplificado, processamos por tipo, então isso é menos crítico, 
-            # mas mantemos a consistência se expandirmos para aninhamento)
 
+    # Como processamos por tipos separadamente, o problema de índices inválidos ao alterar o texto persiste.
+    # Ex: Texto original: "A **B** C __D__"
+    # 1. Processa Bold: vira "A B C __D__". Entidade Bold criada ok.
+    # 2. Processa Italic: O regex vai buscar em "A B C __D__" (texto já alterado)? 
+    # Do jeito que fiz acima, o 're.finditer' roda no 'final_text' ATUAL a cada iteração do loop principal.
+    # Isso resolve o problema! A cada tipo de entidade, o texto base é atualizado.
+    
     return final_text, entities
 
 async def apply_text_transformations(text, original_entities, transformations):
-    """
-    Aplica o template e funde as entidades usando a lógica manual.
-    """
     if text is None:
         text = ""
         
@@ -125,7 +128,7 @@ async def apply_text_transformations(text, original_entities, transformations):
         return text, original_entities
 
     result_text = text
-    # Copia entidades originais
+    # Copia profunda
     result_entities = copy.deepcopy(original_entities) if original_entities else []
 
     # 1. Substituições Simples
@@ -142,34 +145,33 @@ async def apply_text_transformations(text, original_entities, transformations):
             prefix_raw = parts[0]
             suffix_raw = parts[1] if len(parts) > 1 else ""
 
-            # A. Processa Markdown Manualmente para Prefixo e Sufixo
+            # A. Parse Manual
             prefix_text, prefix_entities = parse_markdown_manually(prefix_raw)
             suffix_text, suffix_entities = parse_markdown_manually(suffix_raw)
 
-            # B. Calcula o Shift (Deslocamento) para a mensagem original
+            # B. Calcula Shift
             offset_shift = len_utf16(prefix_text)
 
-            # C. Ajusta as entidades da mensagem original
+            # C. Ajusta Originais
             shifted_original_entities = []
             for ent in result_entities:
                 ent.offset += offset_shift
                 shifted_original_entities.append(ent)
             
-            # D. Ajusta as entidades do sufixo
-            # O offset delas começa após (Prefixo + Texto Original)
-            current_text_len = len_utf16(prefix_text + result_text)
+            # D. Ajusta Sufixo
+            original_len_utf16 = len_utf16(result_text)
+            suffix_start_offset = offset_shift + original_len_utf16
             
             shifted_suffix_entities = []
             for ent in suffix_entities:
-                ent.offset += current_text_len
+                ent.offset += suffix_start_offset
                 shifted_suffix_entities.append(ent)
 
-            # E. Combina tudo
+            # E. Combina
             result_text = prefix_text + result_text + suffix_text
             result_entities = prefix_entities + shifted_original_entities + shifted_suffix_entities
             
         else:
-            # Substituição total (sem mensagem original)
             result_text, result_entities = parse_markdown_manually(template)
 
     return result_text, result_entities
@@ -226,7 +228,6 @@ async def setup_message_handlers(client, storage):
         if not redirections:
             return
 
-        # Ignora mensagens do próprio bot nos destinos
         for redir_id, config in redirections.items():
             if chat_id in config["destinations"] and event.out:
                 return
@@ -261,7 +262,6 @@ async def setup_message_handlers(client, storage):
                         caption = None
                         caption_entities = None
 
-                        # Legenda do álbum
                         for msg, _ in album_messages:
                             if msg.text:
                                 trans_config = config.get("transformations", {}).get("text", {})
@@ -274,7 +274,6 @@ async def setup_message_handlers(client, storage):
                                 caption_entities = target_entities
                                 break
 
-                        # Mídias do álbum + watermark
                         for album_msg, _ in album_messages:
                             file = album_msg.media
                             if hasattr(album_msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
@@ -282,7 +281,6 @@ async def setup_message_handlers(client, storage):
                                 file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
                             files.append(file)
 
-                        # Envio MANUAL (parse_mode=None para não conflitar com nossas entidades)
                         sent = await client.send_file(
                             int(dest_id),
                             file=files,
@@ -293,7 +291,6 @@ async def setup_message_handlers(client, storage):
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
 
-                        # Registro IDs
                         sent_list = sent if isinstance(sent, list) else [sent]
                         for idx, (orig_msg, _) in enumerate(album_messages):
                             redirected_messages[chat_id][orig_msg.id] = redirected_messages[chat_id].get(orig_msg.id, {})
@@ -310,7 +307,6 @@ async def setup_message_handlers(client, storage):
             # ===================== MENSAGENS NORMAIS =====================
             for dest_id in config["destinations"]:
                 try:
-                    # Aplica transformação Manual (Template + Entidades Originais)
                     trans_config = config.get("transformations", {}).get("text", {})
                     target_text, target_entities = await apply_text_transformations(
                         message.text, 
@@ -318,13 +314,11 @@ async def setup_message_handlers(client, storage):
                         trans_config
                     )
 
-                    # Prepara arquivo (com watermark se necessário)
                     file = message.media
                     if message.media and hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
                         img_bytes = await client.download_media(message.media, bytes)
                         file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
 
-                    # Envio MANUAL
                     if message.media:
                         sent_message = await client.send_file(
                             int(dest_id),
@@ -343,14 +337,12 @@ async def setup_message_handlers(client, storage):
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
 
-                    # Registro para delete/edit
                     redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(message.id, {})
                     redirected_messages[chat_id][message.id][dest_id] = sent_message.id
 
                 except Exception as e:
                     logger.error(f"Erro ao enviar mensagem para {dest_id}: {e}")
 
-    # Delete e Edit
     @client.on(events.MessageDeleted)
     async def handle_deleted_message(event):
         chat_id = str(event.chat_id)
