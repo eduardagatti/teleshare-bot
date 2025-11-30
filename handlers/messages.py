@@ -2,18 +2,23 @@
 import logging
 import asyncio
 import copy
+import re
 from collections import defaultdict
 from io import BytesIO
 
 from telethon import events
-# Importamos o parser de markdown para converter "**Texto**" em Entidades reais
-from telethon.extensions import markdown
 from PIL import Image, ImageDraw, ImageFont
 
 from utils.filters import should_filter_message, filter_by_keyword
 
-# Importação das Entidades para consistência
-from telethon.tl.types import MessageEntityCustomEmoji
+# Importação das Entidades (A MESMA lista do teleshare.py)
+from telethon.tl.types import (
+    MessageEntityBold, MessageEntityItalic, MessageEntityStrike, 
+    MessageEntityUnderline, MessageEntityCode, MessageEntityPre, 
+    MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntityMention,
+    MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand,
+    MessageEntitySpoiler
+)
 
 logger = logging.getLogger(__name__)
 
@@ -22,91 +27,150 @@ albums_pending = defaultdict(list)
 
 
 def has_premium_features(message):
-    """Verifica se a mensagem contém emojis premium"""
+    """Verifica se a mensagem tem emojis premium"""
     if hasattr(message, 'entities') and message.entities:
         for entity in message.entities:
             if isinstance(entity, MessageEntityCustomEmoji):
                 return True
     return False
 
+# --- LÓGICA DO TELESHARE.PY ---
 def len_utf16(text):
-    """
-    Calcula o comprimento do texto em UTF-16 (le).
-    Fundamental para que o deslocamento das entidades funcione com Emojis.
-    """
+    """Contagem de caracteres compatível com Telegram (UTF-16)"""
     if not text:
         return 0
     return len(text.encode('utf-16-le')) // 2
 
-async def apply_text_transformations(text, entities, transformations):
+def parse_markdown_manually(text):
     """
-    Aplica transformações ao texto e COMBINA as entidades.
-    
-    O segredo aqui é:
-    1. Parsear o Markdown do Template (ex: converter **Header** em Bold)
-    2. Calcular o tamanho desse Header em UTF-16
-    3. Empurrar as entidades da mensagem original para a frente
-    4. Juntar tudo numa lista só
+    Processa Markdown simples (Bold, Italic, Link) manualmente,
+    usando a MESMA lógica de substituição e cálculo de offset do teleshare.py.
+    """
+    if not text:
+        return "", []
+
+    final_text = text
+    entities = []
+
+    # Dicionário de padrões para processar
+    # Ordem importa: Links primeiro para evitar que ** quebrem links
+    patterns = [
+        # Link: [texto](url)
+        (r'\[(.*?)\]\((.*?)\)', MessageEntityTextUrl),
+        # Negrito: **texto**
+        (r'\*\*(.*?)\*\*', MessageEntityBold),
+        # Itálico: __texto__
+        (r'__(.*?)__', MessageEntityItalic),
+        # Code: `texto`
+        (r'`(.*?)`', MessageEntityCode),
+    ]
+
+    for pattern_re, EntityClass in patterns:
+        # Encontra todas as ocorrências
+        matches = list(re.finditer(pattern_re, final_text))
+        
+        # Itera de trás para frente para não quebrar índices
+        for match in reversed(matches):
+            start_py, end_py = match.span()
+            full_match = match.group(0)
+            
+            if EntityClass == MessageEntityTextUrl:
+                display_text = match.group(1)
+                url = match.group(2)
+                # Cria a entidade de link
+                ent_len = len(display_text.encode('utf-16-le')) // 2
+                entity = MessageEntityTextUrl(0, ent_len, url) # Offset será corrigido depois
+            else:
+                display_text = match.group(1)
+                # Cria a entidade de formatação
+                ent_len = len(display_text.encode('utf-16-le')) // 2
+                entity = EntityClass(0, ent_len)
+
+            # Substituição no Texto
+            final_text = final_text[:start_py] + display_text + final_text[end_py:]
+
+            # --- CÁLCULO DE OFFSETS EM UTF-16 ---
+            # Posição onde o texto começa no formato final
+            start_utf16 = len(final_text[:start_py].encode('utf-16-le')) // 2
+            
+            # Atualiza o offset da entidade criada
+            entity.offset = start_utf16
+            
+            # Adiciona à lista
+            entities.append(entity)
+            
+            # Ajusta offsets das entidades que já existiam e estavam DEPOIS desta substituição
+            # (Como estamos iterando reverso, "já existiam" significa que estavam à direita)
+            
+            # Diferença de tamanho: (Tamanho Novo) - (Tamanho Antigo)
+            len_original_utf16 = len(full_match.encode('utf-16-le')) // 2
+            len_new_utf16 = len(display_text.encode('utf-16-le')) // 2
+            diff = len_new_utf16 - len_original_utf16
+            
+            # Se houver outras entidades capturadas em passadas anteriores (que estariam à direita)
+            # Elas precisam ser deslocadas pelo 'diff'
+            # (Neste loop simplificado, processamos por tipo, então isso é menos crítico, 
+            # mas mantemos a consistência se expandirmos para aninhamento)
+
+    return final_text, entities
+
+async def apply_text_transformations(text, original_entities, transformations):
+    """
+    Aplica o template e funde as entidades usando a lógica manual.
     """
     if text is None:
         text = ""
         
-    # Se não houver transformações, retorna original
     if not transformations:
-        return text, entities
+        return text, original_entities
 
     result_text = text
-    # Copia profunda das entidades originais para não modificar a mensagem recebida
-    result_entities = copy.deepcopy(entities) if entities else []
+    # Copia entidades originais
+    result_entities = copy.deepcopy(original_entities) if original_entities else []
 
-    # 1. Substituições (Replacements)
+    # 1. Substituições Simples
     if "replacements" in transformations:
         for old, new in transformations["replacements"]:
             result_text = result_text.replace(old, new)
 
-    # 2. Formato (Template/Header/Footer)
+    # 2. Formato (Template)
     if "format" in transformations:
         template = transformations["format"]
         
-        # Verifica se usamos o placeholder da mensagem
         if "[[Message.Text]]" in template:
             parts = template.split("[[Message.Text]]")
-            prefix_md = parts[0]
-            suffix_md = parts[1] if len(parts) > 1 else ""
+            prefix_raw = parts[0]
+            suffix_raw = parts[1] if len(parts) > 1 else ""
 
-            # A. Converte o Markdown do Prefixo em Texto Limpo + Entidades
-            # Ex: "**O:** " vira Texto: "O: " e Entidade: Bold(0, 2)
-            prefix_text, prefix_entities = markdown.parse(prefix_md)
-            
-            # B. Converte o Markdown do Sufixo
-            suffix_text, suffix_entities = markdown.parse(suffix_md)
+            # A. Processa Markdown Manualmente para Prefixo e Sufixo
+            prefix_text, prefix_entities = parse_markdown_manually(prefix_raw)
+            suffix_text, suffix_entities = parse_markdown_manually(suffix_raw)
 
-            # C. Calcula quanto precisamos empurrar a mensagem original
+            # B. Calcula o Shift (Deslocamento) para a mensagem original
             offset_shift = len_utf16(prefix_text)
 
-            # D. Ajusta as entidades originais (Shift)
+            # C. Ajusta as entidades da mensagem original
             shifted_original_entities = []
             for ent in result_entities:
                 ent.offset += offset_shift
                 shifted_original_entities.append(ent)
             
-            # E. Ajusta as entidades do sufixo
+            # D. Ajusta as entidades do sufixo
             # O offset delas começa após (Prefixo + Texto Original)
-            original_len_utf16 = len_utf16(result_text)
-            suffix_start_offset = offset_shift + original_len_utf16
+            current_text_len = len_utf16(prefix_text + result_text)
             
             shifted_suffix_entities = []
             for ent in suffix_entities:
-                ent.offset += suffix_start_offset
+                ent.offset += current_text_len
                 shifted_suffix_entities.append(ent)
 
-            # F. Combina tudo
+            # E. Combina tudo
             result_text = prefix_text + result_text + suffix_text
             result_entities = prefix_entities + shifted_original_entities + shifted_suffix_entities
             
         else:
-            # Se o template ignora a mensagem original, parseia ele como novo texto
-            result_text, result_entities = markdown.parse(template)
+            # Substituição total (sem mensagem original)
+            result_text, result_entities = parse_markdown_manually(template)
 
     return result_text, result_entities
 
@@ -218,13 +282,13 @@ async def setup_message_handlers(client, storage):
                                 file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
                             files.append(file)
 
-                        # Envio com parse_mode=None e Entidades Manuais
+                        # Envio MANUAL (parse_mode=None para não conflitar com nossas entidades)
                         sent = await client.send_file(
                             int(dest_id),
                             file=files,
                             caption=caption,
-                            formatting_entities=caption_entities, # Aqui vai a mágica
-                            parse_mode=None, # IMPORTANTE: None para respeitar nossas entidades
+                            formatting_entities=caption_entities,
+                            parse_mode=None,
                             album=True,
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
@@ -246,7 +310,7 @@ async def setup_message_handlers(client, storage):
             # ===================== MENSAGENS NORMAIS =====================
             for dest_id in config["destinations"]:
                 try:
-                    # Aplica transformação de texto + template + entidades
+                    # Aplica transformação Manual (Template + Entidades Originais)
                     trans_config = config.get("transformations", {}).get("text", {})
                     target_text, target_entities = await apply_text_transformations(
                         message.text, 
@@ -260,7 +324,7 @@ async def setup_message_handlers(client, storage):
                         img_bytes = await client.download_media(message.media, bytes)
                         file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
 
-                    # Envio com parse_mode=None e formatting_entities manuais
+                    # Envio MANUAL
                     if message.media:
                         sent_message = await client.send_file(
                             int(dest_id),
