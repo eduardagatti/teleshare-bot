@@ -1,12 +1,15 @@
 # handlers/messages.py
 import logging
-import copy
-from telethon import events
-from utils.filters import should_filter_message, filter_by_keyword
-from PIL import Image, ImageDraw, ImageFont
-from io import BytesIO
-from collections import defaultdict
 import asyncio
+import copy
+from collections import defaultdict
+from io import BytesIO
+
+from telethon import events
+from telethon.extensions import markdown
+from PIL import Image, ImageDraw, ImageFont
+
+from utils.filters import should_filter_message, filter_by_keyword
 
 logger = logging.getLogger(__name__)
 
@@ -27,48 +30,67 @@ def len_utf16(text):
 
 async def apply_text_transformations(text, entities, transformations):
     """
-    Aplica transformações ao texto e AJUSTA as entidades (formatação) para
-    que elas continuem na posição correta após a mudança do texto.
+    Aplica transformações ao texto e COMBINA as entidades do template (cabeçalho/rodapé)
+    com as entidades originais da mensagem, ajustando os offsets corretamente.
     """
-    if not text or not transformations:
+    if not text:
+        text = ""
+    
+    # Se não houver transformações, retorna original
+    if not transformations:
         return text, entities
 
     result_text = text
-    # Copia as entidades para não modificar a mensagem original em memória
     result_entities = copy.deepcopy(entities) if entities else []
 
-    # 1. Substituições (Replacements)
-    # Nota: Substituições complexas podem desalinhar entidades se mudarem o tamanho do texto.
-    # Esta implementação foca principalmente em manter offsets para formatação (prefixo/sufixo).
+    # 1. Substituições Simples (Replacements)
+    # Nota: Substituições que alteram o comprimento do texto podem desalinhar entidades.
+    # Esta implementação foca na segurança do 'format' (template).
     if "replacements" in transformations:
         for old, new in transformations["replacements"]:
-            # Se a substituição altera o tamanho do texto, idealmente deveríamos recalcular tudo.
-            # Como é complexo rastrear cada ocorrência e qual entidade ela afeta, 
-            # aqui aplicamos apenas a troca de texto. CUIDADO com replacements que mudam tamanho.
             result_text = result_text.replace(old, new)
 
-    # 2. Formato (Template/Header/Footer) - AQUI é onde a maioria dos bugs ocorre
+    # 2. Formato (Template/Header/Footer) - Correção Completa
     if "format" in transformations:
         template = transformations["format"]
+        
+        # Se o template tiver o placeholder da mensagem
         if "[[Message.Text]]" in template:
-            # Separa o que vem antes (prefixo) e depois (sufixo)
             parts = template.split("[[Message.Text]]")
-            prefix = parts[0]
+            prefix_md = parts[0]
+            suffix_md = parts[1] if len(parts) > 1 else ""
+
+            # Analisa (Parse) o Markdown do Prefixo (transforma ** em entidade Bold, etc)
+            prefix_text, prefix_entities = markdown.parse(prefix_md)
             
-            # Calcula o tamanho do prefixo em UTF-16 para ajustar os offsets
-            shift_amount = len_utf16(prefix)
+            # Analisa o Markdown do Sufixo
+            suffix_text, suffix_entities = markdown.parse(suffix_md)
+
+            # Calcula o tamanho do prefixo em UTF-16 para empurrar as entidades originais
+            offset_shift = len_utf16(prefix_text)
+
+            # Ajusta as entidades originais da mensagem
+            shifted_original_entities = []
+            for ent in result_entities:
+                ent.offset += offset_shift
+                shifted_original_entities.append(ent)
             
-            # Aplica o novo texto
-            result_text = template.replace("[[Message.Text]]", result_text)
+            # Ajusta as entidades do sufixo (elas vêm depois do prefixo + mensagem original)
+            original_len_utf16 = len_utf16(result_text)
+            suffix_start_offset = offset_shift + original_len_utf16
             
-            # Ajusta TODAS as entidades deslocando-as para a direita
-            if result_entities:
-                for ent in result_entities:
-                    ent.offset += shift_amount
+            shifted_suffix_entities = []
+            for ent in suffix_entities:
+                ent.offset += suffix_start_offset
+                shifted_suffix_entities.append(ent)
+
+            # Combina tudo: Texto Final e Lista Única de Entidades
+            result_text = prefix_text + result_text + suffix_text
+            result_entities = prefix_entities + shifted_original_entities + shifted_suffix_entities
+            
         else:
-            # Se o template não tem a variável, substitui tudo (perde formatação original)
-            result_text = template
-            result_entities = []
+            # Se o template ignorar a mensagem original, processa ele como markdown puro
+            result_text, result_entities = markdown.parse(template)
 
     return result_text, result_entities
 
@@ -185,8 +207,8 @@ async def setup_message_handlers(client, storage):
                             int(dest_id),
                             file=files,
                             caption=caption,
-                            formatting_entities=caption_entities, # Entidades corrigidas
-                            parse_mode=None, # Importante: None para usar as entidades manuais
+                            formatting_entities=caption_entities, # Entidades corrigidas e fundidas
+                            parse_mode=None, # Mantenha None para não estragar as entidades manuais
                             album=True,
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
@@ -208,8 +230,7 @@ async def setup_message_handlers(client, storage):
             # ===================== MENSAGENS NORMAIS =====================
             for dest_id in config["destinations"]:
                 try:
-                    # Aplica transformação de texto E entidades
-                    # Se não houver transformação, retorna o original
+                    # Aplica transformação INTELIGENTE (Template MD + Entidades Originais)
                     trans_config = config.get("transformations", {}).get("text", {})
                     target_text, target_entities = await apply_text_transformations(
                         message.text, 
@@ -223,13 +244,13 @@ async def setup_message_handlers(client, storage):
                         img_bytes = await client.download_media(message.media, bytes)
                         file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
 
-                    # Envio correto
+                    # Envio com parse_mode=None para respeitar as entidades que construímos manualmente
                     if message.media:
                         sent_message = await client.send_file(
                             int(dest_id),
                             file=file,
                             caption=target_text if target_text else None,
-                            formatting_entities=target_entities, # Entidades ajustadas
+                            formatting_entities=target_entities,
                             parse_mode=None,
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
@@ -237,7 +258,7 @@ async def setup_message_handlers(client, storage):
                         sent_message = await client.send_message(
                             int(dest_id),
                             target_text or "",
-                            formatting_entities=target_entities, # Entidades ajustadas
+                            formatting_entities=target_entities,
                             parse_mode=None,
                             reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
                         )
@@ -249,7 +270,7 @@ async def setup_message_handlers(client, storage):
                 except Exception as e:
                     logger.error(f"Erro ao enviar mensagem para {dest_id}: {e}")
 
-    # Delete e Edit reutilizam a mesma lógica perfeita
+    # Delete e Edit mantidos igual
     @client.on(events.MessageDeleted)
     async def handle_deleted_message(event):
         chat_id = str(event.chat_id)
