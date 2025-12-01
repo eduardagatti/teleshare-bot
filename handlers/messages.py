@@ -11,6 +11,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from utils.filters import should_filter_message, filter_by_keyword
 
+# FIX 30/11/2025: correção completa da formatação no repasse de mensagens (igual ao agendamento)
+
 # Importação das Entidades
 from telethon.tl.types import (
     MessageEntityBold, MessageEntityItalic, MessageEntityStrike,
