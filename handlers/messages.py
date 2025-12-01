@@ -53,15 +53,10 @@ def parse_markdown_manually(text):
     final_text = text
     entities = []
 
-    # Lista de padrões (ordem importa: links primeiro)
     patterns = [
-        # Link: [texto](url)
         (r'\[(.*?)\]\((.*?)\)', MessageEntityTextUrl),
-        # Negrito: **texto**
         (r'\*\*(.*?)\*\*', MessageEntityBold),
-        # Itálico: __texto__
         (r'__(.*?)__', MessageEntityItalic),
-        # Code: `texto`
         (r'`(.*?)`', MessageEntityCode),
     ]
 
@@ -106,7 +101,7 @@ def parse_markdown_manually(text):
 
 
 def apply_custom_links(text: str, entities: list):
-    """Processa [[Texto|url]] → texto clicável com ajuste perfeito de offsets (igual ao agendamento)"""
+    """Processa [[Texto|url]] → texto clicável com ajuste perfeito de offsets"""
     if not text:
         return text, entities
 
@@ -131,32 +126,32 @@ def apply_custom_links(text: str, entities: list):
         start_utf16 = len_utf16(final_text[:start_py])
         end_utf16_threshold = start_utf16 + len_original_utf16
 
-        # Ajusta entidades existentes
         for ent in final_entities:
             if ent.offset >= end_utf16_threshold:
                 ent.offset += diff_utf16
             elif ent.offset >= start_utf16 and (ent.offset + ent.length) <= end_utf16_threshold:
                 ent.length = 0
 
-        # Substitui o texto
         final_text = final_text[:start_py] + display_text + final_text[end_py:]
-
-        # Adiciona nova entidade de link
         final_entities.append(MessageEntityTextUrl(start_utf16, len_new_utf16, url))
 
     final_entities = [e for e in final_entities if e.length > 0]
     return final_text, final_entities
 
 
-async def apply_text_transformations(text, original_entities, transformations):
-    if text is None:
-        text = ""
+async def apply_text_transformations(raw_text, original_entities, transformations):
+    if raw_text is None:
+        raw_text = ""
 
-    result_text = text
-    result_entities = copy.deepcopy(original_entities) if original_entities else []
+    # === 1. Processar Markdown literal que possa estar no raw_text ===
+    parsed_text, parsed_entities = parse_markdown_manually(raw_text)
+    result_text = parsed_text
+    result_entities = copy.deepcopy(original_entities or []) + parsed_entities
+    # Se o Telegram já tinha parseado (link com menu), parsed_entities = [], result_entities = original_entities (preservado 100%)
+    # Se veio literal [texto](url), parsed_entities tem a entidade correta, original_entities provavelmente vazio
 
     if transformations:
-        # === REPLACEMENTS COM AJUSTE DE OFFSET (CORRIGIDO) ===
+        # === 2. Replacements com ajuste perfeito de offset ===
         if "replacements" in transformations:
             for old, new in transformations["replacements"]:
                 if not old:
@@ -179,7 +174,7 @@ async def apply_text_transformations(text, original_entities, transformations):
 
                     result_text = result_text[:start_py] + new + result_text[end_py:]
 
-        # === FORMATO (PREFIX + SUFFIX) ===
+        # === 3. Formato (prefix/suffix) ===
         if "format" in transformations:
             template = transformations["format"]
             
@@ -191,12 +186,10 @@ async def apply_text_transformations(text, original_entities, transformations):
                 prefix_text, prefix_entities = parse_markdown_manually(prefix_raw)
                 suffix_text, suffix_entities = parse_markdown_manually(suffix_raw)
 
-                # Shift das entidades originais
                 offset_shift = len_utf16(prefix_text)
                 for ent in result_entities:
                     ent.offset += offset_shift
 
-                # Shift do suffix
                 suffix_shift = len_utf16(prefix_text + result_text)
                 for ent in suffix_entities:
                     ent.offset += suffix_shift
@@ -207,7 +200,7 @@ async def apply_text_transformations(text, original_entities, transformations):
             else:
                 result_text, result_entities = parse_markdown_manually(template)
 
-    # === SEMPRE PROCESSAR [[Texto|url]] NO FINAL (funciona no texto original, prefix, suffix ou replacements) ===
+    # === 4. Sempre processar [[Texto|url]] no texto final ===
     result_text, result_entities = apply_custom_links(result_text, result_entities)
 
     return result_text, result_entities
@@ -299,10 +292,10 @@ async def setup_message_handlers(client, storage):
                         caption_entities = None
 
                         for msg, _ in album_messages:
-                            if msg.text:
+                            if msg.raw_text:  # ← mudado para raw_text
                                 trans_config = config.get("transformations", {}).get("text", {})
                                 target_text, target_entities = await apply_text_transformations(
-                                    msg.text,
+                                    msg.raw_text,  # ← raw_text
                                     msg.entities,
                                     trans_config
                                 )
@@ -345,7 +338,7 @@ async def setup_message_handlers(client, storage):
                 try:
                     trans_config = config.get("transformations", {}).get("text", {})
                     target_text, target_entities = await apply_text_transformations(
-                        message.text,
+                        message.raw_text or "",  # ← aqui também raw_text
                         message.entities,
                         trans_config
                     )
