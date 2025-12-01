@@ -13,8 +13,8 @@ from utils.filters import should_filter_message, filter_by_keyword
 
 # Importação das Entidades
 from telethon.tl.types import (
-    MessageEntityBold, MessageEntityItalic, MessageEntityStrike, 
-    MessageEntityUnderline, MessageEntityCode, MessageEntityPre, 
+    MessageEntityBold, MessageEntityItalic, MessageEntityStrike,
+    MessageEntityUnderline, MessageEntityCode, MessageEntityPre,
     MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntityMention,
     MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand,
     MessageEntitySpoiler
@@ -34,11 +34,13 @@ def has_premium_features(message):
                 return True
     return False
 
+
 def len_utf16(text):
     """Contagem de caracteres compatível com Telegram (UTF-16)"""
     if not text:
         return 0
     return len(text.encode('utf-16-le')) // 2
+
 
 def parse_markdown_manually(text):
     """
@@ -64,10 +66,8 @@ def parse_markdown_manually(text):
     ]
 
     for pattern_re, EntityClass in patterns:
-        # Encontra todas as ocorrências no texto ATUAL
         matches = list(re.finditer(pattern_re, final_text))
         
-        # Iteramos de trás para frente para manter a integridade dos índices à esquerda imediata
         for match in reversed(matches):
             start_py, end_py = match.span()
             full_match_str = match.group(0)
@@ -82,105 +82,133 @@ def parse_markdown_manually(text):
                 ent_len_utf16 = len_utf16(display_text)
                 entity = EntityClass(0, ent_len_utf16)
 
-            # --- CÁLCULO DE POSIÇÕES ANTES DA SUBSTITUIÇÃO ---
-            # Posição inicial onde a entidade vai ficar (baseado no texto atual antes do corte)
             start_utf16 = len_utf16(final_text[:start_py])
             entity.offset = start_utf16
             
-            # --- CÁLCULO DA DIFERENÇA DE TAMANHO (DELTA) ---
-            # Quanto o texto vai encolher (ou crescer) com essa substituição?
             len_original_utf16 = len_utf16(full_match_str)
             len_new_utf16 = len_utf16(display_text)
             diff_utf16 = len_new_utf16 - len_original_utf16
-            
-            # Ponto de corte em UTF-16 (onde terminava a tag original)
             end_utf16_threshold = start_utf16 + len_original_utf16
 
-            # --- SUBSTITUIÇÃO NO TEXTO ---
             final_text = final_text[:start_py] + display_text + final_text[end_py:]
-            
-            # Adiciona a nova entidade
             entities.append(entity)
 
-            # --- CRUCIAL: AJUSTAR ENTIDADES EXISTENTES ---
-            # Como alteramos o tamanho do texto, todas as entidades que estão 
-            # À DIREITA deste ponto precisam ser deslocadas pelo 'diff_utf16'.
-            # Isso inclui entidades criadas em iterações anteriores (outros patterns) 
-            # ou na mesma iteração (matches posteriores processados antes devido ao reversed).
-            
             for ent in entities:
-                # Se a entidade é a própria que acabamos de criar, ignoramos (já está certa)
                 if ent is entity:
                     continue
-                
-                # Se a entidade começa DEPOIS de onde cortamos, empurra ela
                 if ent.offset >= end_utf16_threshold:
                     ent.offset += diff_utf16
-                
-                # Se a entidade estava DENTRO da área modificada (conflito), removemos
                 elif ent.offset >= start_utf16 and (ent.offset + ent.length) <= end_utf16_threshold:
-                    # Em teoria não deve acontecer se os markdowns não se sobrepõem, 
-                    # mas por segurança zeramos para filtrar depois
                     ent.length = 0
 
-    # Limpeza final de entidades inválidas
     entities = [e for e in entities if e.length > 0]
-    
     return final_text, entities
+
+
+def apply_custom_links(text: str, entities: list):
+    """Processa [[Texto|url]] → texto clicável com ajuste perfeito de offsets (igual ao agendamento)"""
+    if not text:
+        return text, entities
+
+    final_text = text
+    final_entities = copy.deepcopy(entities) if entities else []
+
+    pattern = r'\[\[(.*?)\|(.*?)\]\]'
+    matches = list(re.finditer(pattern, final_text))
+
+    for match in reversed(matches):
+        start_py, end_py = match.span()
+        display_text = match.group(1).strip()
+        url = match.group(2).strip()
+        if not url.startswith(('http://', 'https://')):
+            url = 'https://' + url
+
+        match_str = match.group(0)
+        len_original_utf16 = len_utf16(match_str)
+        len_new_utf16 = len_utf16(display_text)
+        diff_utf16 = len_new_utf16 - len_original_utf16
+
+        start_utf16 = len_utf16(final_text[:start_py])
+        end_utf16_threshold = start_utf16 + len_original_utf16
+
+        # Ajusta entidades existentes
+        for ent in final_entities:
+            if ent.offset >= end_utf16_threshold:
+                ent.offset += diff_utf16
+            elif ent.offset >= start_utf16 and (ent.offset + ent.length) <= end_utf16_threshold:
+                ent.length = 0
+
+        # Substitui o texto
+        final_text = final_text[:start_py] + display_text + final_text[end_py:]
+
+        # Adiciona nova entidade de link
+        final_entities.append(MessageEntityTextUrl(start_utf16, len_new_utf16, url))
+
+    final_entities = [e for e in final_entities if e.length > 0]
+    return final_text, final_entities
+
 
 async def apply_text_transformations(text, original_entities, transformations):
     if text is None:
         text = ""
-        
-    if not transformations:
-        return text, original_entities
 
     result_text = text
-    # Copia profunda
     result_entities = copy.deepcopy(original_entities) if original_entities else []
 
-    # 1. Substituições Simples
-    if "replacements" in transformations:
-        for old, new in transformations["replacements"]:
-            result_text = result_text.replace(old, new)
+    if transformations:
+        # === REPLACEMENTS COM AJUSTE DE OFFSET (CORRIGIDO) ===
+        if "replacements" in transformations:
+            for old, new in transformations["replacements"]:
+                if not old:
+                    continue
+                pattern = re.escape(old)
+                matches = list(re.finditer(pattern, result_text))
 
-    # 2. Formato (Template)
-    if "format" in transformations:
-        template = transformations["format"]
-        
-        if "[[Message.Text]]" in template:
-            parts = template.split("[[Message.Text]]")
-            prefix_raw = parts[0]
-            suffix_raw = parts[1] if len(parts) > 1 else ""
+                for match in reversed(matches):
+                    start_py, end_py = match.span()
+                    len_original = len_utf16(old)
+                    len_new = len_utf16(new)
+                    diff = len_new - len_original
 
-            # A. Parse Manual (Texto Limpo + Entidades)
-            prefix_text, prefix_entities = parse_markdown_manually(prefix_raw)
-            suffix_text, suffix_entities = parse_markdown_manually(suffix_raw)
+                    start_utf16 = len_utf16(result_text[:start_py])
+                    end_threshold = start_utf16 + len_original
 
-            # B. Calcula Shift
-            offset_shift = len_utf16(prefix_text)
+                    for ent in result_entities:
+                        if ent.offset >= end_threshold:
+                            ent.offset += diff
 
-            # C. Ajusta Originais
-            shifted_original_entities = []
-            for ent in result_entities:
-                ent.offset += offset_shift
-                shifted_original_entities.append(ent)
+                    result_text = result_text[:start_py] + new + result_text[end_py:]
+
+        # === FORMATO (PREFIX + SUFFIX) ===
+        if "format" in transformations:
+            template = transformations["format"]
             
-            # D. Ajusta Sufixo
-            # O offset começa após (Prefixo Limpo + Texto Original)
-            current_text_len = len_utf16(prefix_text + result_text)
-            
-            shifted_suffix_entities = []
-            for ent in suffix_entities:
-                ent.offset += current_text_len
-                shifted_suffix_entities.append(ent)
+            if "[[Message.Text]]" in template:
+                parts = template.split("[[Message.Text]]")
+                prefix_raw = parts[0]
+                suffix_raw = parts[1] if len(parts) > 1 else ""
 
-            # E. Combina Tudo
-            result_text = prefix_text + result_text + suffix_text
-            result_entities = prefix_entities + shifted_original_entities + shifted_suffix_entities
-            
-        else:
-            result_text, result_entities = parse_markdown_manually(template)
+                prefix_text, prefix_entities = parse_markdown_manually(prefix_raw)
+                suffix_text, suffix_entities = parse_markdown_manually(suffix_raw)
+
+                # Shift das entidades originais
+                offset_shift = len_utf16(prefix_text)
+                for ent in result_entities:
+                    ent.offset += offset_shift
+
+                # Shift do suffix
+                suffix_shift = len_utf16(prefix_text + result_text)
+                for ent in suffix_entities:
+                    ent.offset += suffix_shift
+
+                result_text = prefix_text + result_text + suffix_text
+                result_entities.extend(prefix_entities)
+                result_entities.extend(suffix_entities)
+            else:
+                result_text, result_entities = parse_markdown_manually(template)
+
+    # === SEMPRE PROCESSAR [[Texto|url]] NO FINAL (funciona no texto original, prefix, suffix ou replacements) ===
+    result_text, result_entities = apply_custom_links(result_text, result_entities)
 
     return result_text, result_entities
 
@@ -274,8 +302,8 @@ async def setup_message_handlers(client, storage):
                             if msg.text:
                                 trans_config = config.get("transformations", {}).get("text", {})
                                 target_text, target_entities = await apply_text_transformations(
-                                    msg.text, 
-                                    msg.entities, 
+                                    msg.text,
+                                    msg.entities,
                                     trans_config
                                 )
                                 caption = target_text
@@ -317,8 +345,8 @@ async def setup_message_handlers(client, storage):
                 try:
                     trans_config = config.get("transformations", {}).get("text", {})
                     target_text, target_entities = await apply_text_transformations(
-                        message.text, 
-                        message.entities, 
+                        message.text,
+                        message.entities,
                         trans_config
                     )
 
