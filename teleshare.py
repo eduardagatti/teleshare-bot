@@ -25,7 +25,7 @@ from telethon.tl.types import (
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 02/12/2025: Correção Final - Cloud ID (Simples e Funcional)
+# Atualizado em 02/12/2025: Correção Final - Cloud ID (Simples e Funcional!)
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
