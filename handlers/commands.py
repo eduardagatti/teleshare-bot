@@ -1,10 +1,9 @@
 #handlers/commands.py
 import logging
 import os
-import base64 # Importação necessária para o File ID
+import base64
 from telethon import events, Button
-from telethon.tl import functions
-from telethon.tl.types import MessageMediaPhoto, MessageMediaDocument # Tipos de Mídia
+from telethon.tl import functions, types
 from utils.filters import validate_phone_number
 from handlers.messages import setup_message_handlers
 from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
@@ -476,38 +475,37 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
             
-            # --- NOVA LÓGICA: CAPTURA DE FILE ID (SEM DOWNLOAD) ---
+            # --- NOVA LÓGICA: CAPTURA COMPLETA DE CLOUD MEDIA (COM ATRIBUTOS) ---
             if event.message.media:
                 media = event.message.media
-                saved_cloud_media = None
                 
-                # Verifica se é Foto
-                if isinstance(media, MessageMediaPhoto):
-                    obj = media.photo
-                    saved_cloud_media = {
-                        "type": "telegram_cloud",
-                        "media_type": "photo",
-                        "id": obj.id,
-                        "access_hash": obj.access_hash,
-                        "file_reference": base64.b64encode(obj.file_reference).decode('utf-8')
-                    }
-                
-                # Verifica se é Documento (Vídeo, GIF, Arquivo, Áudio)
-                elif isinstance(media, MessageMediaDocument):
-                    obj = media.document
-                    saved_cloud_media = {
-                        "type": "telegram_cloud",
-                        "media_type": "document",
-                        "id": obj.id,
-                        "access_hash": obj.access_hash,
-                        "file_reference": base64.b64encode(obj.file_reference).decode('utf-8')
-                    }
+                # Helper para converter bytes recursivamente para base64
+                def encode_bytes(obj):
+                    if isinstance(obj, dict):
+                        return {k: encode_bytes(v) for k, v in obj.items()}
+                    elif isinstance(obj, list):
+                        return [encode_bytes(i) for i in obj]
+                    elif isinstance(obj, bytes):
+                        return {'__b64__': base64.b64encode(obj).decode('utf-8')}
+                    elif isinstance(obj, datetime):
+                        return obj.isoformat()
+                    return obj
 
-                if saved_cloud_media:
+                try:
+                    media_dict = media.to_dict()
+                    safe_dict = encode_bytes(media_dict)
+                    
+                    saved_cloud_media = {
+                        "type": "telegram_cloud_full",
+                        "tl_class": type(media).__name__,
+                        "data": safe_dict
+                    }
+                    
                     state["message_data"]["media"].append(saved_cloud_media)
-                    await event.respond(f"Mídia salva via Cloud ID (Imune a reinícios). Total: {len(state['message_data']['media'])}. Envie mais ou /done.")
-                else:
-                    await event.respond("⚠️ Tipo de mídia não suportado para o novo sistema Cloud (apenas Fotos, Vídeos, GIFs e Arquivos).")
+                    await event.respond(f"Mídia completa salva via Cloud. Total: {len(state['message_data']['media'])}. Envie mais ou /done.")
+                except Exception as e:
+                    logger.error(f"Erro ao salvar cloud media full: {e}")
+                    await event.respond("⚠️ Erro ao processar mídia. Tente encaminhar novamente.")
             return
 
     @client.on(events.NewMessage(pattern='/start'))
