@@ -475,37 +475,44 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
             
-            # --- NOVA LÓGICA: CAPTURA COMPLETA DE CLOUD MEDIA (COM ATRIBUTOS) ---
+            # --- NOVA LÓGICA SIMPLIFICADA E ROBUSTA PARA CLOUD MEDIA ---
             if event.message.media:
                 media = event.message.media
+                saved_cloud_media = None
                 
-                # Helper para converter bytes recursivamente para base64
-                def encode_bytes(obj):
-                    if isinstance(obj, dict):
-                        return {k: encode_bytes(v) for k, v in obj.items()}
-                    elif isinstance(obj, list):
-                        return [encode_bytes(i) for i in obj]
-                    elif isinstance(obj, bytes):
-                        return {'__b64__': base64.b64encode(obj).decode('utf-8')}
-                    elif isinstance(obj, datetime):
-                        return obj.isoformat()
-                    return obj
-
                 try:
-                    media_dict = media.to_dict()
-                    safe_dict = encode_bytes(media_dict)
+                    # Foto
+                    if isinstance(media, types.MessageMediaPhoto) and media.photo:
+                        saved_cloud_media = {
+                            "type": "telegram_cloud_simple",
+                            "media_type": "photo",
+                            "id": media.photo.id,
+                            "access_hash": media.photo.access_hash,
+                            "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
+                        }
                     
-                    saved_cloud_media = {
-                        "type": "telegram_cloud_full",
-                        "tl_class": type(media).__name__,
-                        "data": safe_dict
-                    }
-                    
-                    state["message_data"]["media"].append(saved_cloud_media)
-                    await event.respond(f"Mídia completa salva via Cloud. Total: {len(state['message_data']['media'])}. Envie mais ou /done.")
+                    # Documento (Vídeo, GIF, Arquivo, Áudio)
+                    elif isinstance(media, types.MessageMediaDocument) and media.document:
+                        saved_cloud_media = {
+                            "type": "telegram_cloud_simple",
+                            "media_type": "document",
+                            "id": media.document.id,
+                            "access_hash": media.document.access_hash,
+                            "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8')
+                        }
+                        
+                    if saved_cloud_media:
+                        state["message_data"]["media"].append(saved_cloud_media)
+                        await event.respond(f"Mídia salva na nuvem! Total: {len(state['message_data']['media'])}. Envie mais ou /done.")
+                    else:
+                        # Fallback para download local se não for compatível com nuvem (ex: Contact, Geo)
+                        media_path = await event.message.download_media()
+                        state["message_data"]["media"].append(media_path)
+                        await event.respond(f"Mídia local salva. Total: {len(state['message_data']['media'])}.")
+
                 except Exception as e:
-                    logger.error(f"Erro ao salvar cloud media full: {e}")
-                    await event.respond("⚠️ Erro ao processar mídia. Tente encaminhar novamente.")
+                    logger.error(f"Erro ao processar mídia: {e}")
+                    await event.respond(f"Erro ao salvar mídia: {str(e)}")
             return
 
     @client.on(events.NewMessage(pattern='/start'))

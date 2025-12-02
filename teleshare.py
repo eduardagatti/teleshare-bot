@@ -22,12 +22,10 @@ from telethon.tl.types import (
     MessageEntitySpoiler,
     InputPhoto, InputDocument
 )
-# Importação Crucial para Reconstrução
-from telethon.tl import types as telethon_types
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 02/12/2025: Correção Final Definitiva - Full Cloud Object
+# Atualizado em 02/12/2025: Correção Final - Cloud ID (Simples e Funcional)
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -309,46 +307,36 @@ class TeleShare:
                                         
                                         # Processar cada item da lista de mídia
                                         for item in media_list:
-                                            # Se for o novo formato Cloud Completo (dicionário)
-                                            if isinstance(item, dict) and item.get("type") == "telegram_cloud_full":
+                                            # Lógica Nuvem (Simples e Funcional)
+                                            if isinstance(item, dict) and item.get("type") == "telegram_cloud_simple":
                                                 try:
-                                                    # Helper para decodificar recursivamente
-                                                    def decode_bytes(obj):
-                                                        if isinstance(obj, dict):
-                                                            if '__b64__' in obj:
-                                                                return base64.b64decode(obj['__b64__'])
-                                                            return {k: decode_bytes(v) for k, v in obj.items()}
-                                                        elif isinstance(obj, list):
-                                                            return [decode_bytes(i) for i in obj]
-                                                        return obj
-                                                    
-                                                    data = decode_bytes(item["data"])
-                                                    
-                                                    # Reconstruir o Objeto TL exato usando a classe original
-                                                    tl_class_name = item["tl_class"]
-                                                    TlClass = getattr(telethon_types, tl_class_name, None)
-                                                    
-                                                    if TlClass:
-                                                        # Reconstrói MessageMediaPhoto ou MessageMediaDocument
-                                                        restored_media_wrapper = TlClass.from_dict(data)
-                                                        
-                                                        # Extrai o objeto interno (Photo ou Document) para envio
-                                                        if hasattr(restored_media_wrapper, 'photo'):
-                                                            files_to_send.append(restored_media_wrapper.photo)
-                                                        elif hasattr(restored_media_wrapper, 'document'):
-                                                            files_to_send.append(restored_media_wrapper.document)
-                                                        else:
-                                                            # Fallback se for outro tipo
-                                                            files_to_send.append(restored_media_wrapper)
-                                                    else:
-                                                        logger.error(f"Classe TL desconhecida: {tl_class_name}")
+                                                    file_ref = base64.b64decode(item["file_reference"])
+                                                    if item["media_type"] == "photo":
+                                                        files_to_send.append(InputPhoto(
+                                                            id=item["id"],
+                                                            access_hash=item["access_hash"],
+                                                            file_reference=file_ref
+                                                        ))
+                                                    elif item["media_type"] == "document":
+                                                        files_to_send.append(InputDocument(
+                                                            id=item["id"],
+                                                            access_hash=item["access_hash"],
+                                                            file_reference=file_ref
+                                                        ))
                                                 except Exception as e:
-                                                    logger.error(f"Erro ao reconstruir Cloud Media Full: {e}")
-                                            else:
-                                                # Fallback para o sistema antigo (path string) - vai falhar se arquivo não existir
-                                                files_to_send.append(item)
+                                                    logger.error(f"Erro ao reconstruir Cloud Media: {e}")
+                                            
+                                            # Lógica Legado (Caminho local)
+                                            elif isinstance(item, str):
+                                                if os.path.exists(item):
+                                                    files_to_send.append(item)
+                                                else:
+                                                    logger.warning(f"Arquivo local não encontrado: {item}")
 
-                                        # Pega o primeiro ou a lista (para álbum)
+                                        if not files_to_send:
+                                            logger.error(f"Nenhuma mídia válida encontrada para envio no ID {msg_id}")
+                                            continue # Pula se não tiver mídia válida
+
                                         file_to_send = files_to_send if len(files_to_send) > 1 else files_to_send[0]
                                         
                                         await client.send_file(
