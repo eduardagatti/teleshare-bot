@@ -606,19 +606,37 @@ async def setup_command_handlers(client, storage, teleshare):
             return
 
         # --- COMANDO DE EDIÇÃO (COM A MESMA LÓGICA DE ATRIBUTOS) ---
-        if state["state"] == "waiting_schedule_edit_media":
+        if state["state"] == "waiting_schedule_message":
             if message.lower() == '/done':
-                # Salva as alterações
-                if teleshare.session_storage.update_scheduled_message_data(state["edit_id"], state["message_data"]):
-                    await event.respond(f"✅ Agendamento ID {state['edit_id']} atualizado com sucesso!")
+                if not state["message_data"]["text"] and not state["message_data"]["media"]:
+                    await event.respond("Nenhuma mensagem ou mídia fornecida. Operação cancelada.")
+                    del user_states[user_id]
+                    return
+                
+                scheduled_id = teleshare.session_storage.save_scheduled_message(
+                    state["phone"],
+                    state["redirection_ids"],
+                    state["message_data"],
+                    state["schedule_type"],
+                    state["schedule_time"],
+                    state["daily_time"]
+                )
+                if scheduled_id:
+                    rondonia_tz = gettz("America/Porto_Velho")
+                    if state["schedule_type"] == "once":
+                        schedule_time_rondonia = state["schedule_time"].astimezone(rondonia_tz)
+                        time_str = schedule_time_rondonia.strftime('%d/%m/%Y %H:%M Rondônia (UTC-4)')
+                    else:
+                        time_str = state["daily_time"].strftime('%H:%M Rondônia (UTC-4)')
+                    await event.respond(f"Mensagem agendada com sucesso! ID: {scheduled_id}, Horário: {time_str}")
                 else:
-                    await event.respond(f"❌ Erro ao atualizar agendamento ID {state['edit_id']}.")
+                    await event.respond("Erro ao salvar mensagem agendada.")
                 del user_states[user_id]
                 return
 
             if event.message.text:
                 state["message_data"]["text"] = event.message.raw_text
-                # Logica de entidades
+                
                 if event.message.entities:
                     serialized_entities = []
                     for ent in event.message.entities:
@@ -632,22 +650,56 @@ async def setup_command_handlers(client, storage, teleshare):
                         if hasattr(ent, "url"):
                             ent_dict["url"] = ent.url
                         if hasattr(ent, "language"):
-                            ent_dict["language"] = ent.language 
+                            ent_dict["language"] = ent.language
+                            
                         serialized_entities.append(ent_dict)
+                    
                     state["message_data"]["entities"] = serialized_entities
+                    logger.info(f"Capturadas {len(serialized_entities)} entidades da mensagem agendada.")
 
-                await event.respond("Novo texto salvo. Envie as novas mídias ou /done para finalizar.")
-
+                await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
+            
+            # --- ESTRATÉGIA "SAVED MESSAGES" COM ATRIBUTOS ---
             if event.message.media:
                 userbot = state["teleshare"].clients.get(state["phone"])
                 if not userbot:
-                    await event.respond("❌ Erro: Userbot desconectado.")
+                    await event.respond("❌ Erro: Seu Userbot não está conectado. Use /connect primeiro.")
                     return
 
-                msg_temp = await event.respond("🔄 Atualizando mídia na nuvem...")
+                msg_temp = await event.respond("🔄 Processando mídia para a nuvem do seu Userbot...")
+                
                 try:
+                    # 1. Baixar temporariamente
                     temp_path = await event.message.download_media()
-                    saved_msg = await userbot.send_file('me', temp_path, caption=f"Mídia Editada ID {state['edit_id']}")
+                    
+                    # --- LÓGICA DE METADADOS (IGUAL AO AGENDAMENTO) ---
+                    upload_attributes = []
+                    # Verifica se é vídeo para extrair dados corretos com FFmpeg
+                    if event.message.file and event.message.file.mime_type.startswith('video/'):
+                        video_attr = extract_video_metadata(temp_path)
+                        if video_attr:
+                            upload_attributes.append(video_attr)
+                        else:
+                            # Fallback
+                            if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
+                                upload_attributes.extend(event.message.document.attributes)
+                    else:
+                        # Outros arquivos
+                        if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
+                             upload_attributes.extend(event.message.document.attributes)
+                    # --------------------------------------------------
+
+                    # 2. Envia para a nuvem com os atributos corrigidos
+                    # CORREÇÃO: Removido state['edit_id'] pois não existe na criação
+                    saved_msg = await userbot.send_file(
+                        'me', 
+                        temp_path, 
+                        caption="Mídia de Agendamento - Não Apagar", 
+                        attributes=upload_attributes, # O PULO DO GATO
+                        supports_streaming=True
+                    )
+
+                    # 3. Processa o retorno para salvar no JSON
                     media = saved_msg.media
                     saved_cloud_media = None
                     
@@ -660,7 +712,6 @@ async def setup_command_handlers(client, storage, teleshare):
                             "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
                         }
                     elif isinstance(media, types.MessageMediaDocument):
-                        # EXTRAIR ATRIBUTOS TAMBÉM NA EDIÇÃO
                         attributes_list = []
                         if hasattr(media.document, 'attributes'):
                             for attr in media.document.attributes:
@@ -692,13 +743,16 @@ async def setup_command_handlers(client, storage, teleshare):
                         
                     if saved_cloud_media:
                         state["message_data"]["media"].append(saved_cloud_media)
-                        await msg_temp.edit(f"✅ Mídia atualizada com metadados! Total: {len(state['message_data']['media'])}.")
+                        await msg_temp.edit(f"✅ Mídia salva na nuvem com metadados! Total: {len(state['message_data']['media'])}.")
                     
                     if os.path.exists(temp_path):
-                        os.remove(temp_path)
+                        os.remove(temp_path) 
+                    
                 except Exception as e:
-                    logger.error(f"Erro na edição de mídia: {e}")
-                    await msg_temp.edit(f"❌ Erro: {str(e)}")
+                    logger.error(f"Erro ao salvar mídia do agendamento: {e}")
+                    await msg_temp.edit(f"❌ Erro ao salvar mídia: {str(e)}")
+                    if 'temp_path' in locals() and os.path.exists(temp_path):
+                        os.remove(temp_path)
             return
 
     @client.on(events.NewMessage(pattern='/start'))
