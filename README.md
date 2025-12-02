@@ -2,7 +2,7 @@
 
 **TeleShare** – O sistema definitivo de repasse automático e agendamento de mensagens para Telegram (Userbot + Bot Híbrido).
 
-> **Atualização Crítica (02/12/2025):** Edição de mensagens agendadas funcionando.
+> **Atualização Crítica (02/12/2025):** Correção na formatação de midias!
 
 ---
 
