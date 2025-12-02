@@ -473,8 +473,9 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
             
-            # --- ESTRATÉGIA "SAVED MESSAGES" (A CORREÇÃO DEFINITIVA) ---
+            # --- ESTRATÉGIA "SAVED MESSAGES" (AGORA COM CORREÇÃO DE ESCOPO) ---
             if event.message.media:
+                # CORREÇÃO AQUI: teleshare agora está disponível no state
                 userbot = state["teleshare"].clients.get(state["phone"])
                 if not userbot:
                     await event.respond("❌ Erro: Seu Userbot não está conectado. Use /connect primeiro.")
@@ -487,7 +488,6 @@ async def setup_command_handlers(client, storage, teleshare):
                     temp_path = await event.message.download_media()
                     
                     # 2. Userbot faz upload para si mesmo (Isso gera credenciais válidas para ele)
-                    # 'me' é o atalho do Telegram para "Saved Messages"
                     saved_msg = await userbot.send_file('me', temp_path, caption=f"Mídia de Agendamento - Não Apagar")
                     
                     # 3. Extrair dados da mídia QUE AGORA PERTENCE AO USERBOT
@@ -496,7 +496,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     
                     if isinstance(media, types.MessageMediaPhoto):
                         saved_cloud_media = {
-                            "type": "cloud_ref", # Nova flag
+                            "type": "cloud_ref",
                             "media_type": "photo",
                             "id": media.photo.id,
                             "access_hash": media.photo.access_hash,
@@ -504,7 +504,7 @@ async def setup_command_handlers(client, storage, teleshare):
                         }
                     elif isinstance(media, types.MessageMediaDocument):
                         saved_cloud_media = {
-                            "type": "cloud_ref", # Nova flag
+                            "type": "cloud_ref",
                             "media_type": "document",
                             "id": media.document.id,
                             "access_hash": media.document.access_hash,
@@ -515,14 +515,12 @@ async def setup_command_handlers(client, storage, teleshare):
                         state["message_data"]["media"].append(saved_cloud_media)
                         await msg_temp.edit(f"✅ Mídia salva na nuvem pessoal! Total: {len(state['message_data']['media'])}.")
                     
-                    # Limpar disco do Heroku
                     if os.path.exists(temp_path):
                         os.remove(temp_path) 
                     
                 except Exception as e:
                     logger.error(f"Falha no processo de cloud: {e}")
                     await msg_temp.edit(f"❌ Erro ao salvar mídia: {str(e)}")
-                    # Tenta limpar se falhou
                     if 'temp_path' in locals() and os.path.exists(temp_path):
                         os.remove(temp_path)
             return
@@ -1051,7 +1049,8 @@ async def setup_command_handlers(client, storage, teleshare):
         user_id = event.sender_id
         user_states[user_id] = {
             "state": "waiting_schedule_redirections",
-            "phone": phone
+            "phone": phone,
+            "teleshare": teleshare # <--- CORREÇÃO CRUCIAL AQUI
         }
 
     @client.on(events.NewMessage(pattern='/schedule_list'))
