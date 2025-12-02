@@ -293,6 +293,26 @@ class SessionStorage:
             logger.error(f"Erro ao recuperar mensagens agendadas: {e}")
             return []
 
+    # --- NOVA FUNÇÃO ADICIONADA PARA O COMANDO /schedule_edit ---
+    def update_scheduled_message_data(self, scheduled_id, new_message_data):
+        """Atualiza apenas o conteúdo (texto/mídia) de um agendamento existente"""
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            json_data = json.dumps(new_message_data, ensure_ascii=False)
+            cursor.execute(
+                "UPDATE scheduled_messages SET message_data = %s WHERE id = %s",
+                (json_data, scheduled_id)
+            )
+            conn.commit()
+            conn.close()
+            logger.info(f"Dados da mensagem agendada ID {scheduled_id} atualizados com sucesso.")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao atualizar mensagem agendada ID {scheduled_id}: {e}")
+            return False
+    # -------------------------------------------------------------
+
     def delete_scheduled_message(self, scheduled_id):
         try:
             conn = self.get_connection()

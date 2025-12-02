@@ -473,9 +473,7 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
             
-            # --- ESTRATÉGIA "SAVED MESSAGES" (AGORA COM CORREÇÃO DE ESCOPO) ---
             if event.message.media:
-                # CORREÇÃO AQUI: teleshare agora está disponível no state
                 userbot = state["teleshare"].clients.get(state["phone"])
                 if not userbot:
                     await event.respond("❌ Erro: Seu Userbot não está conectado. Use /connect primeiro.")
@@ -484,13 +482,8 @@ async def setup_command_handlers(client, storage, teleshare):
                 msg_temp = await event.respond("🔄 Processando mídia para a nuvem do seu Userbot...")
                 
                 try:
-                    # 1. Baixar temporariamente
                     temp_path = await event.message.download_media()
-                    
-                    # 2. Userbot faz upload para si mesmo (Isso gera credenciais válidas para ele)
                     saved_msg = await userbot.send_file('me', temp_path, caption=f"Mídia de Agendamento - Não Apagar")
-                    
-                    # 3. Extrair dados da mídia QUE AGORA PERTENCE AO USERBOT
                     media = saved_msg.media
                     saved_cloud_media = None
                     
@@ -523,6 +516,80 @@ async def setup_command_handlers(client, storage, teleshare):
                     await msg_temp.edit(f"❌ Erro ao salvar mídia: {str(e)}")
                     if 'temp_path' in locals() and os.path.exists(temp_path):
                         os.remove(temp_path)
+            return
+
+        # --- NOVA FUNÇÃO DE EDIÇÃO DE AGENDAMENTO ---
+        if state["state"] == "waiting_schedule_edit_media":
+            if message.lower() == '/done':
+                # Salva as alterações
+                if teleshare.session_storage.update_scheduled_message_data(state["edit_id"], state["message_data"]):
+                    await event.respond(f"✅ Agendamento ID {state['edit_id']} atualizado com sucesso!")
+                else:
+                    await event.respond(f"❌ Erro ao atualizar agendamento ID {state['edit_id']}.")
+                del user_states[user_id]
+                return
+
+            if event.message.text:
+                state["message_data"]["text"] = event.message.raw_text
+                # Logica de entidades igual ao schedule normal
+                if event.message.entities:
+                    serialized_entities = []
+                    for ent in event.message.entities:
+                        ent_dict = {
+                            "type": type(ent).__name__,
+                            "offset": ent.offset,
+                            "length": ent.length
+                        }
+                        if hasattr(ent, "document_id"):
+                            ent_dict["document_id"] = ent.document_id
+                        if hasattr(ent, "url"):
+                            ent_dict["url"] = ent.url
+                        if hasattr(ent, "language"):
+                            ent_dict["language"] = ent.language 
+                        serialized_entities.append(ent_dict)
+                    state["message_data"]["entities"] = serialized_entities
+
+                await event.respond("Novo texto salvo. Envie as novas mídias ou /done para finalizar.")
+
+            if event.message.media:
+                userbot = state["teleshare"].clients.get(state["phone"])
+                if not userbot:
+                    await event.respond("❌ Erro: Userbot desconectado.")
+                    return
+
+                msg_temp = await event.respond("🔄 Atualizando mídia na nuvem...")
+                try:
+                    temp_path = await event.message.download_media()
+                    saved_msg = await userbot.send_file('me', temp_path, caption=f"Mídia Editada ID {state['edit_id']}")
+                    media = saved_msg.media
+                    saved_cloud_media = None
+                    
+                    if isinstance(media, types.MessageMediaPhoto):
+                        saved_cloud_media = {
+                            "type": "cloud_ref",
+                            "media_type": "photo",
+                            "id": media.photo.id,
+                            "access_hash": media.photo.access_hash,
+                            "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
+                        }
+                    elif isinstance(media, types.MessageMediaDocument):
+                        saved_cloud_media = {
+                            "type": "cloud_ref",
+                            "media_type": "document",
+                            "id": media.document.id,
+                            "access_hash": media.document.access_hash,
+                            "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8')
+                        }
+                        
+                    if saved_cloud_media:
+                        state["message_data"]["media"].append(saved_cloud_media)
+                        await msg_temp.edit(f"✅ Mídia atualizada! Total: {len(state['message_data']['media'])}.")
+                    
+                    if os.path.exists(temp_path):
+                        os.remove(temp_path)
+                except Exception as e:
+                    logger.error(f"Erro na edição de mídia: {e}")
+                    await msg_temp.edit(f"❌ Erro: {str(e)}")
             return
 
     @client.on(events.NewMessage(pattern='/start'))
@@ -581,6 +648,7 @@ async def setup_command_handlers(client, storage, teleshare):
             "/blacklist - Configurar lista de palavras bloqueadas\n"
             "/watermark - Configurar marca d'água para imagens\n"
             "/schedule - Agendar mensagens\n"
+            "/schedule_edit <ID> - Editar mensagem agendada\n" 
             "/schedule_list - Listar mensagens agendadas\n"
             "/schedule_remove - Remover mensagem agendada\n"
             "/config - Ver configurações atuais\n"
@@ -1050,8 +1118,59 @@ async def setup_command_handlers(client, storage, teleshare):
         user_states[user_id] = {
             "state": "waiting_schedule_redirections",
             "phone": phone,
-            "teleshare": teleshare # <--- CORREÇÃO CRUCIAL AQUI
+            "teleshare": teleshare
         }
+
+    # --- NOVO COMANDO: EDITAR AGENDAMENTO ---
+    @client.on(events.NewMessage(pattern='/schedule_edit'))
+    async def schedule_edit_command(event):
+        msg = event.message.text.split()
+        if len(msg) < 2:
+            await event.respond("**Uso do comando:**\n`/schedule_edit <ID>` - Editar conteúdo da mensagem agendada")
+            return
+        
+        try:
+            edit_id = int(msg[1])
+            phone = None
+            for p in teleshare.clients.keys():
+                me = await teleshare.clients[p].get_me()
+                if me.id == event.sender_id:
+                    phone = p
+                    break
+            
+            if not phone:
+                await event.respond("Conecte uma conta primeiro.")
+                return
+
+            # Verifica se o ID pertence ao usuário
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone)
+            target = next((s for s in scheduled if s["id"] == edit_id), None)
+            
+            if not target:
+                await event.respond(f"Agendamento ID {edit_id} não encontrado ou não pertence a você.")
+                return
+
+            await event.respond(
+                f"📝 Editando Agendamento **ID {edit_id}**\n\n"
+                f"Texto atual: `{target['message_data'].get('text', '')}`\n\n"
+                "Envie a **NOVA** mensagem (texto, foto, vídeo) que substituirá a anterior.\n"
+                "Se quiser manter o texto, copie e cole na legenda da nova mídia.\n"
+                "Envie /done quando terminar."
+            )
+            
+            user_states[event.sender_id] = {
+                "state": "waiting_schedule_edit_media",
+                "phone": phone,
+                "teleshare": teleshare,
+                "edit_id": edit_id,
+                "message_data": {"text": "", "media": [], "buttons": [], "entities": []}
+            }
+
+        except ValueError:
+            await event.respond("ID inválido. Use um número.")
+        except Exception as e:
+            logger.error(f"Erro em schedule_edit: {e}")
+            await event.respond(f"Erro: {e}")
 
     @client.on(events.NewMessage(pattern='/schedule_list'))
     async def schedule_list_command(event):
