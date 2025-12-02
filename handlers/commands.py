@@ -1,4 +1,3 @@
-#handlers/commands.py
 import logging
 import os
 import base64
@@ -514,155 +513,6 @@ async def setup_command_handlers(client, storage, teleshare):
             if event.message.media:
                 userbot = state["teleshare"].clients.get(state["phone"])
                 if not userbot:
-                    await event.respond("❌ Erro: Userbot desconectado.")
-                    return
-
-                msg_temp = await event.respond("🔄 Atualizando mídia na nuvem...")
-                try:
-                    # 1. Baixar temporariamente
-                    temp_path = await event.message.download_media()
-                    
-                    # --- LÓGICA DE METADADOS (IGUAL AO AGENDAMENTO) ---
-                    upload_attributes = []
-                    # Verifica se é vídeo para extrair dados corretos com FFmpeg
-                    if event.message.file and event.message.file.mime_type.startswith('video/'):
-                        video_attr = extract_video_metadata(temp_path)
-                        if video_attr:
-                            upload_attributes.append(video_attr)
-                        else:
-                            # Fallback
-                            if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
-                                upload_attributes.extend(event.message.document.attributes)
-                    else:
-                        # Outros arquivos
-                        if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
-                             upload_attributes.extend(event.message.document.attributes)
-                    # --------------------------------------------------
-
-                    # 2. Envia para a nuvem com os atributos corrigidos
-                    saved_msg = await userbot.send_file(
-                        'me', 
-                        temp_path, 
-                        caption=f"Mídia Editada ID {state['edit_id']}",
-                        attributes=upload_attributes, # O PULO DO GATO
-                        supports_streaming=True
-                    )
-
-                    # 3. Processa o retorno para salvar no JSON
-                    media = saved_msg.media
-                    saved_cloud_media = None
-                    
-                    if isinstance(media, types.MessageMediaPhoto):
-                        saved_cloud_media = {
-                            "type": "cloud_ref",
-                            "media_type": "photo",
-                            "id": media.photo.id,
-                            "access_hash": media.photo.access_hash,
-                            "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
-                        }
-                    elif isinstance(media, types.MessageMediaDocument):
-                        attributes_list = []
-                        if hasattr(media.document, 'attributes'):
-                            for attr in media.document.attributes:
-                                if isinstance(attr, types.DocumentAttributeVideo):
-                                    attributes_list.append({
-                                        "type": "video",
-                                        "duration": attr.duration,
-                                        "w": attr.w,
-                                        "h": attr.h,
-                                        "round_message": attr.round_message,
-                                        "supports_streaming": attr.supports_streaming
-                                    })
-                                elif isinstance(attr, types.DocumentAttributeAudio):
-                                    attributes_list.append({
-                                        "type": "audio",
-                                        "duration": attr.duration,
-                                        "title": attr.title,
-                                        "performer": attr.performer
-                                    })
-
-                        saved_cloud_media = {
-                            "type": "cloud_ref",
-                            "media_type": "document",
-                            "id": media.document.id,
-                            "access_hash": media.document.access_hash,
-                            "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8'),
-                            "attributes": attributes_list
-                        }
-                        
-                    if saved_cloud_media:
-                        # Substitui a lista de mídia antiga pela nova
-                        state["message_data"]["media"] = [saved_cloud_media]
-                        await msg_temp.edit(f"✅ Mídia atualizada com sucesso!")
-                    
-                    if os.path.exists(temp_path):
-                        os.remove(temp_path)
-
-                except Exception as e:
-                    logger.error(f"Erro na edição de mídia: {e}")
-                    await msg_temp.edit(f"❌ Erro: {str(e)}")
-                    if 'temp_path' in locals() and os.path.exists(temp_path):
-                        os.remove(temp_path)
-            return
-
-        # --- COMANDO DE EDIÇÃO (COM A MESMA LÓGICA DE ATRIBUTOS) ---
-        if state["state"] == "waiting_schedule_message":
-            if message.lower() == '/done':
-                if not state["message_data"]["text"] and not state["message_data"]["media"]:
-                    await event.respond("Nenhuma mensagem ou mídia fornecida. Operação cancelada.")
-                    del user_states[user_id]
-                    return
-                
-                scheduled_id = teleshare.session_storage.save_scheduled_message(
-                    state["phone"],
-                    state["redirection_ids"],
-                    state["message_data"],
-                    state["schedule_type"],
-                    state["schedule_time"],
-                    state["daily_time"]
-                )
-                if scheduled_id:
-                    rondonia_tz = gettz("America/Porto_Velho")
-                    if state["schedule_type"] == "once":
-                        schedule_time_rondonia = state["schedule_time"].astimezone(rondonia_tz)
-                        time_str = schedule_time_rondonia.strftime('%d/%m/%Y %H:%M Rondônia (UTC-4)')
-                    else:
-                        time_str = state["daily_time"].strftime('%H:%M Rondônia (UTC-4)')
-                    await event.respond(f"Mensagem agendada com sucesso! ID: {scheduled_id}, Horário: {time_str}")
-                else:
-                    await event.respond("Erro ao salvar mensagem agendada.")
-                del user_states[user_id]
-                return
-
-            if event.message.text:
-                state["message_data"]["text"] = event.message.raw_text
-                
-                if event.message.entities:
-                    serialized_entities = []
-                    for ent in event.message.entities:
-                        ent_dict = {
-                            "type": type(ent).__name__,
-                            "offset": ent.offset,
-                            "length": ent.length
-                        }
-                        if hasattr(ent, "document_id"):
-                            ent_dict["document_id"] = ent.document_id
-                        if hasattr(ent, "url"):
-                            ent_dict["url"] = ent.url
-                        if hasattr(ent, "language"):
-                            ent_dict["language"] = ent.language
-                            
-                        serialized_entities.append(ent_dict)
-                    
-                    state["message_data"]["entities"] = serialized_entities
-                    logger.info(f"Capturadas {len(serialized_entities)} entidades da mensagem agendada.")
-
-                await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
-            
-            # --- ESTRATÉGIA "SAVED MESSAGES" COM ATRIBUTOS ---
-            if event.message.media:
-                userbot = state["teleshare"].clients.get(state["phone"])
-                if not userbot:
                     await event.respond("❌ Erro: Seu Userbot não está conectado. Use /connect primeiro.")
                     return
 
@@ -690,7 +540,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     # --------------------------------------------------
 
                     # 2. Envia para a nuvem com os atributos corrigidos
-                    # CORREÇÃO: Removido state['edit_id'] pois não existe na criação
+                    # CORREÇÃO: Removido state['edit_id'] pois não existe na criação e adicionado legenda genérica
                     saved_msg = await userbot.send_file(
                         'me', 
                         temp_path, 
@@ -751,6 +601,133 @@ async def setup_command_handlers(client, storage, teleshare):
                 except Exception as e:
                     logger.error(f"Erro ao salvar mídia do agendamento: {e}")
                     await msg_temp.edit(f"❌ Erro ao salvar mídia: {str(e)}")
+                    if 'temp_path' in locals() and os.path.exists(temp_path):
+                        os.remove(temp_path)
+            return
+
+        # --- COMANDO DE EDIÇÃO (COM A MESMA LÓGICA DE ATRIBUTOS) ---
+        if state["state"] == "waiting_schedule_edit_media":
+            if message.lower() == '/done':
+                # Salva as alterações
+                if teleshare.session_storage.update_scheduled_message_data(state["edit_id"], state["message_data"]):
+                    await event.respond(f"✅ Agendamento ID {state['edit_id']} atualizado com sucesso!")
+                else:
+                    await event.respond(f"❌ Erro ao atualizar agendamento ID {state['edit_id']}.")
+                del user_states[user_id]
+                return
+
+            if event.message.text:
+                state["message_data"]["text"] = event.message.raw_text
+                # Logica de entidades
+                if event.message.entities:
+                    serialized_entities = []
+                    for ent in event.message.entities:
+                        ent_dict = {
+                            "type": type(ent).__name__,
+                            "offset": ent.offset,
+                            "length": ent.length
+                        }
+                        if hasattr(ent, "document_id"):
+                            ent_dict["document_id"] = ent.document_id
+                        if hasattr(ent, "url"):
+                            ent_dict["url"] = ent.url
+                        if hasattr(ent, "language"):
+                            ent_dict["language"] = ent.language 
+                        serialized_entities.append(ent_dict)
+                    state["message_data"]["entities"] = serialized_entities
+
+                await event.respond("Novo texto salvo. Envie as novas mídias ou /done para finalizar.")
+
+            if event.message.media:
+                userbot = state["teleshare"].clients.get(state["phone"])
+                if not userbot:
+                    await event.respond("❌ Erro: Userbot desconectado.")
+                    return
+
+                msg_temp = await event.respond("🔄 Atualizando mídia na nuvem...")
+                try:
+                    # 1. Baixar temporariamente
+                    temp_path = await event.message.download_media()
+                    
+                    # --- LÓGICA DE METADADOS (IGUAL AO AGENDAMENTO) ---
+                    upload_attributes = []
+                    # Verifica se é vídeo para extrair dados corretos com FFmpeg
+                    if event.message.file and event.message.file.mime_type.startswith('video/'):
+                        video_attr = extract_video_metadata(temp_path)
+                        if video_attr:
+                            upload_attributes.append(video_attr)
+                        else:
+                            # Fallback
+                            if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
+                                upload_attributes.extend(event.message.document.attributes)
+                    else:
+                        # Outros arquivos
+                        if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
+                             upload_attributes.extend(event.message.document.attributes)
+                    # --------------------------------------------------
+
+                    # 2. Envia para a nuvem com os atributos corrigidos
+                    saved_msg = await userbot.send_file(
+                        'me', 
+                        temp_path, 
+                        caption=f"Mídia Editada ID {state.get('edit_id', 'Unknown')}",
+                        attributes=upload_attributes, # O PULO DO GATO
+                        supports_streaming=True
+                    )
+
+                    # 3. Processa o retorno para salvar no JSON
+                    media = saved_msg.media
+                    saved_cloud_media = None
+                    
+                    if isinstance(media, types.MessageMediaPhoto):
+                        saved_cloud_media = {
+                            "type": "cloud_ref",
+                            "media_type": "photo",
+                            "id": media.photo.id,
+                            "access_hash": media.photo.access_hash,
+                            "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
+                        }
+                    elif isinstance(media, types.MessageMediaDocument):
+                        attributes_list = []
+                        if hasattr(media.document, 'attributes'):
+                            for attr in media.document.attributes:
+                                if isinstance(attr, types.DocumentAttributeVideo):
+                                    attributes_list.append({
+                                        "type": "video",
+                                        "duration": attr.duration,
+                                        "w": attr.w,
+                                        "h": attr.h,
+                                        "round_message": attr.round_message,
+                                        "supports_streaming": attr.supports_streaming
+                                    })
+                                elif isinstance(attr, types.DocumentAttributeAudio):
+                                    attributes_list.append({
+                                        "type": "audio",
+                                        "duration": attr.duration,
+                                        "title": attr.title,
+                                        "performer": attr.performer
+                                    })
+
+                        saved_cloud_media = {
+                            "type": "cloud_ref",
+                            "media_type": "document",
+                            "id": media.document.id,
+                            "access_hash": media.document.access_hash,
+                            "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8'),
+                            "attributes": attributes_list # SALVANDO ATRIBUTOS
+                        }
+                        
+                    if saved_cloud_media:
+                        # Substitui a lista de mídia antiga pela nova
+                        state["message_data"]["media"] = [saved_cloud_media]
+                        await msg_temp.edit(f"✅ Mídia atualizada com sucesso!")
+                    
+                    if os.path.exists(temp_path):
+                        os.remove(temp_path)
+
+                except Exception as e:
+                    logger.error(f"Erro na edição de mídia: {e}")
+                    await msg_temp.edit(f"❌ Erro: {str(e)}")
                     if 'temp_path' in locals() and os.path.exists(temp_path):
                         os.remove(temp_path)
             return
