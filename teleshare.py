@@ -4,6 +4,7 @@ import asyncio
 import os
 import time
 import re
+import base64 # Importação necessária para o File ID
 from datetime import datetime, timezone, timedelta
 from telethon import TelegramClient, functions
 from telethon.sessions import StringSession
@@ -18,12 +19,13 @@ from telethon.tl.types import (
     MessageEntityUnderline, MessageEntityCode, MessageEntityPre, 
     MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntityMention,
     MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand,
-    MessageEntitySpoiler
+    MessageEntitySpoiler,
+    InputPhoto, InputDocument # Necessário para o envio Cloud
 )
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 02/12/2025: Correção de Timezone para Agendamento Diário
+# Atualizado em 02/12/2025: Correção Final - Cloud ID + Timezone
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -300,8 +302,36 @@ class TeleShare:
 
                                     # 3. Envio (SEM parse_mode='md')
                                     if message_data.get("media"):
-                                        media_files = message_data["media"]
-                                        file_to_send = media_files if len(media_files) > 1 else media_files[0]
+                                        media_list = message_data["media"]
+                                        files_to_send = []
+                                        
+                                        # Processar cada item da lista de mídia
+                                        for item in media_list:
+                                            # Se for o novo formato Cloud (dicionário)
+                                            if isinstance(item, dict) and item.get("type") == "telegram_cloud":
+                                                try:
+                                                    file_ref = base64.b64decode(item["file_reference"])
+                                                    if item["media_type"] == "photo":
+                                                        input_media = InputPhoto(
+                                                            id=item["id"],
+                                                            access_hash=item["access_hash"],
+                                                            file_reference=file_ref
+                                                        )
+                                                    else: # Document, Video, etc
+                                                        input_media = InputDocument(
+                                                            id=item["id"],
+                                                            access_hash=item["access_hash"],
+                                                            file_reference=file_ref
+                                                        )
+                                                    files_to_send.append(input_media)
+                                                except Exception as e:
+                                                    logger.error(f"Erro ao reconstruir Cloud Media: {e}")
+                                            else:
+                                                # Fallback para o sistema antigo (path string) - vai falhar se arquivo não existir
+                                                files_to_send.append(item)
+
+                                        # Pega o primeiro ou a lista (para álbum)
+                                        file_to_send = files_to_send if len(files_to_send) > 1 else files_to_send[0]
                                         
                                         await client.send_file(
                                             int(dest_id),

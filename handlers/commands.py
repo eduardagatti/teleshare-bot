@@ -1,8 +1,10 @@
 #handlers/commands.py
 import logging
 import os
+import base64 # Importação necessária para o File ID
 from telethon import events, Button
 from telethon.tl import functions
+from telethon.tl.types import MessageMediaPhoto, MessageMediaDocument # Tipos de Mídia
 from utils.filters import validate_phone_number
 from handlers.messages import setup_message_handlers
 from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
@@ -455,13 +457,11 @@ async def setup_command_handlers(client, storage, teleshare):
                 if event.message.entities:
                     serialized_entities = []
                     for ent in event.message.entities:
-                        # Serializa apenas o necessário para reconstruir
                         ent_dict = {
                             "type": type(ent).__name__,
                             "offset": ent.offset,
                             "length": ent.length
                         }
-                        # Captura dados específicos
                         if hasattr(ent, "document_id"):
                             ent_dict["document_id"] = ent.document_id
                         if hasattr(ent, "url"):
@@ -473,14 +473,41 @@ async def setup_command_handlers(client, storage, teleshare):
                     
                     state["message_data"]["entities"] = serialized_entities
                     logger.info(f"Capturadas {len(serialized_entities)} entidades da mensagem agendada.")
-                # ---------------------------------------------
 
                 await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
             
+            # --- NOVA LÓGICA: CAPTURA DE FILE ID (SEM DOWNLOAD) ---
             if event.message.media:
-                media_path = await event.message.download_media()
-                state["message_data"]["media"].append(media_path)
-                await event.respond(f"Mídia adicionada. Total: {len(state['message_data']['media'])}. Envie mais ou /done.")
+                media = event.message.media
+                saved_cloud_media = None
+                
+                # Verifica se é Foto
+                if isinstance(media, MessageMediaPhoto):
+                    obj = media.photo
+                    saved_cloud_media = {
+                        "type": "telegram_cloud",
+                        "media_type": "photo",
+                        "id": obj.id,
+                        "access_hash": obj.access_hash,
+                        "file_reference": base64.b64encode(obj.file_reference).decode('utf-8')
+                    }
+                
+                # Verifica se é Documento (Vídeo, GIF, Arquivo, Áudio)
+                elif isinstance(media, MessageMediaDocument):
+                    obj = media.document
+                    saved_cloud_media = {
+                        "type": "telegram_cloud",
+                        "media_type": "document",
+                        "id": obj.id,
+                        "access_hash": obj.access_hash,
+                        "file_reference": base64.b64encode(obj.file_reference).decode('utf-8')
+                    }
+
+                if saved_cloud_media:
+                    state["message_data"]["media"].append(saved_cloud_media)
+                    await event.respond(f"Mídia salva via Cloud ID (Imune a reinícios). Total: {len(state['message_data']['media'])}. Envie mais ou /done.")
+                else:
+                    await event.respond("⚠️ Tipo de mídia não suportado para o novo sistema Cloud (apenas Fotos, Vídeos, GIFs e Arquivos).")
             return
 
     @client.on(events.NewMessage(pattern='/start'))
