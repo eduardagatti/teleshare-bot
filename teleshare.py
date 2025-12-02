@@ -25,7 +25,7 @@ from telethon.tl.types import (
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 02/12/2025: Correção Final - Cloud ID (Simples e Funcional)
+# Atualizado em 02/12/2025: Correção Final Definitiva - Cloud ID com Hash Válido
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -307,8 +307,8 @@ class TeleShare:
                                         
                                         # Processar cada item da lista de mídia
                                         for item in media_list:
-                                            # Lógica Nuvem (Simples e Funcional)
-                                            if isinstance(item, dict) and item.get("type") == "telegram_cloud_simple":
+                                            # Lógica Nuvem (Cloud Ref)
+                                            if isinstance(item, dict) and item.get("type") == "cloud_ref":
                                                 try:
                                                     file_ref = base64.b64decode(item["file_reference"])
                                                     if item["media_type"] == "photo":

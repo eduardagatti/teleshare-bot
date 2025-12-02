@@ -449,10 +449,8 @@ async def setup_command_handlers(client, storage, teleshare):
                 return
 
             if event.message.text:
-                # --- CORREÇÃO CRUCIAL: Usar raw_text para evitar markdown duplo ---
                 state["message_data"]["text"] = event.message.raw_text
                 
-                # --- CAPTURA DE ENTIDADES (EMOJIS PREMIUM) ---
                 if event.message.entities:
                     serialized_entities = []
                     for ent in event.message.entities:
@@ -475,26 +473,38 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
             
-            # --- NOVA LÓGICA SIMPLIFICADA E ROBUSTA PARA CLOUD MEDIA ---
+            # --- ESTRATÉGIA "SAVED MESSAGES" (A CORREÇÃO DEFINITIVA) ---
             if event.message.media:
-                media = event.message.media
-                saved_cloud_media = None
+                userbot = state["teleshare"].clients.get(state["phone"])
+                if not userbot:
+                    await event.respond("❌ Erro: Seu Userbot não está conectado. Use /connect primeiro.")
+                    return
+
+                msg_temp = await event.respond("🔄 Processando mídia para a nuvem do seu Userbot...")
                 
                 try:
-                    # Foto
-                    if isinstance(media, types.MessageMediaPhoto) and media.photo:
+                    # 1. Baixar temporariamente
+                    temp_path = await event.message.download_media()
+                    
+                    # 2. Userbot faz upload para si mesmo (Isso gera credenciais válidas para ele)
+                    # 'me' é o atalho do Telegram para "Saved Messages"
+                    saved_msg = await userbot.send_file('me', temp_path, caption=f"Mídia de Agendamento - Não Apagar")
+                    
+                    # 3. Extrair dados da mídia QUE AGORA PERTENCE AO USERBOT
+                    media = saved_msg.media
+                    saved_cloud_media = None
+                    
+                    if isinstance(media, types.MessageMediaPhoto):
                         saved_cloud_media = {
-                            "type": "telegram_cloud_simple",
+                            "type": "cloud_ref", # Nova flag
                             "media_type": "photo",
                             "id": media.photo.id,
                             "access_hash": media.photo.access_hash,
                             "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
                         }
-                    
-                    # Documento (Vídeo, GIF, Arquivo, Áudio)
-                    elif isinstance(media, types.MessageMediaDocument) and media.document:
+                    elif isinstance(media, types.MessageMediaDocument):
                         saved_cloud_media = {
-                            "type": "telegram_cloud_simple",
+                            "type": "cloud_ref", # Nova flag
                             "media_type": "document",
                             "id": media.document.id,
                             "access_hash": media.document.access_hash,
@@ -503,16 +513,18 @@ async def setup_command_handlers(client, storage, teleshare):
                         
                     if saved_cloud_media:
                         state["message_data"]["media"].append(saved_cloud_media)
-                        await event.respond(f"Mídia salva na nuvem! Total: {len(state['message_data']['media'])}. Envie mais ou /done.")
-                    else:
-                        # Fallback para download local se não for compatível com nuvem (ex: Contact, Geo)
-                        media_path = await event.message.download_media()
-                        state["message_data"]["media"].append(media_path)
-                        await event.respond(f"Mídia local salva. Total: {len(state['message_data']['media'])}.")
-
+                        await msg_temp.edit(f"✅ Mídia salva na nuvem pessoal! Total: {len(state['message_data']['media'])}.")
+                    
+                    # Limpar disco do Heroku
+                    if os.path.exists(temp_path):
+                        os.remove(temp_path) 
+                    
                 except Exception as e:
-                    logger.error(f"Erro ao processar mídia: {e}")
-                    await event.respond(f"Erro ao salvar mídia: {str(e)}")
+                    logger.error(f"Falha no processo de cloud: {e}")
+                    await msg_temp.edit(f"❌ Erro ao salvar mídia: {str(e)}")
+                    # Tenta limpar se falhou
+                    if 'temp_path' in locals() and os.path.exists(temp_path):
+                        os.remove(temp_path)
             return
 
     @client.on(events.NewMessage(pattern='/start'))
