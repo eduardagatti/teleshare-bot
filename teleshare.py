@@ -23,7 +23,7 @@ from telethon.tl.types import (
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 28/11/2025: Correção Final - Raw Text + Manual Entity Processing
+# Atualizado em 02/12/2025: Correção de Timezone para Agendamento Diário
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -217,7 +217,9 @@ class TeleShare:
         return final_text, final_entities
 
     async def process_scheduled_messages(self):
-        rondonia_tz = gettz("America/Porto_Velho")
+        # Definir Fuso Horário de Rondônia manualmente (UTC-4) para garantir estabilidade
+        rondonia_tz = timezone(timedelta(hours=-4))
+        
         while True:
             try:
                 now_utc = datetime.now(timezone.utc)
@@ -245,7 +247,7 @@ class TeleShare:
                         
                         if 0 <= time_diff <= 30:
                             should_send = True
-                            logger.info(f"Mensagem ID {msg_id} pronta para envio.")
+                            logger.info(f"Mensagem ID {msg_id} pronta para envio (once).")
                         elif time_diff > 30:
                             self.session_storage.delete_scheduled_message(msg_id)
                             continue
@@ -260,8 +262,13 @@ class TeleShare:
                             last_sent = msg["last_sent"]
                             sent_today = False
                             if last_sent:
+                                # Correção Crítica: Forçar last_sent a ser UTC-aware se não for
+                                if last_sent.tzinfo is None:
+                                    last_sent = last_sent.replace(tzinfo=timezone.utc)
+                                
                                 last_sent_rondonia = last_sent.astimezone(rondonia_tz)
                                 sent_today = (now_rondonia.date() == last_sent_rondonia.date())
+                            
                             if 0 <= time_diff <= 30 and not sent_today:
                                 should_send = True
 
@@ -320,6 +327,7 @@ class TeleShare:
                         
                         if msg["schedule_type"] == "daily":
                             self.session_storage.update_last_sent(msg_id, now_utc)
+                            logger.info(f"Atualizado last_sent para mensagem diária ID {msg_id}")
                         if msg["schedule_type"] == "once":
                             self.session_storage.delete_scheduled_message(msg_id)
                             logger.info(f"Mensagem ID {msg_id} desativada após envio")
