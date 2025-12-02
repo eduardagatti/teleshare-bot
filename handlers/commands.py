@@ -2,19 +2,56 @@
 import logging
 import os
 import base64
+import subprocess # Necessário para rodar o ffprobe
+import json
+from telethon.tl.types import DocumentAttributeVideo # Certifique-se que isso já está importado
 from telethon import events, Button
 from telethon.tl import functions, types
 from utils.filters import validate_phone_number
 from handlers.messages import setup_message_handlers
 from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
 from datetime import datetime, time, timezone
-import json
 from dateutil.tz import gettz
 from dateutil.parser import parse
 
 logger = logging.getLogger(__name__)
 
 user_states = {}
+
+def extract_video_metadata(file_path):
+    """Extrai metadados reais do vídeo corrigindo a rotação para Telegram."""
+    try:
+        # Comando para pegar dados em JSON
+        cmd = [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height,duration,tags:format=duration",
+            "-of", "json", file_path
+        ]
+        process = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        data = json.loads(process.stdout.decode('utf-8'))
+        
+        stream = data['streams'][0]
+        width = int(stream.get('width', 0))
+        height = int(stream.get('height', 0))
+        
+        # Tenta pegar duração do stream ou do container
+        duration = float(stream.get('duration') or data.get('format', {}).get('duration', 0))
+        
+        # CORREÇÃO CRÍTICA DE ROTAÇÃO (O que causa a linha vertical)
+        tags = stream.get('tags', {})
+        rotate = int(tags.get('rotate', 0))
+        if rotate in [90, 270]:
+            width, height = height, width # Inverte se for vídeo em pé gravado de lado
+            
+        return DocumentAttributeVideo(
+            duration=int(duration),
+            w=width,
+            h=height,
+            supports_streaming=True # Resolve a tela preta
+        )
+    except Exception as e:
+        logging.error(f"Erro ao extrair metadados com ffmpeg: {e}")
+        return None
 
 async def setup_command_handlers(client, storage, teleshare):
     @client.on(events.NewMessage)
@@ -477,19 +514,41 @@ async def setup_command_handlers(client, storage, teleshare):
             if event.message.media:
                 userbot = state["teleshare"].clients.get(state["phone"])
                 if not userbot:
-                    await event.respond("❌ Erro: Seu Userbot não está conectado. Use /connect primeiro.")
+                    await event.respond("❌ Erro: Userbot desconectado.")
                     return
 
-                msg_temp = await event.respond("🔄 Processando mídia para a nuvem do seu Userbot...")
-                
+                msg_temp = await event.respond("🔄 Atualizando mídia na nuvem...")
                 try:
                     # 1. Baixar temporariamente
                     temp_path = await event.message.download_media()
                     
-                    # 2. Userbot faz upload para si mesmo
-                    saved_msg = await userbot.send_file('me', temp_path, caption=f"Mídia de Agendamento - Não Apagar")
-                    
-                    # 3. Extrair dados da mídia QUE AGORA PERTENCE AO USERBOT
+                    # --- LÓGICA DE METADADOS (IGUAL AO AGENDAMENTO) ---
+                    upload_attributes = []
+                    # Verifica se é vídeo para extrair dados corretos com FFmpeg
+                    if event.message.file and event.message.file.mime_type.startswith('video/'):
+                        video_attr = extract_video_metadata(temp_path)
+                        if video_attr:
+                            upload_attributes.append(video_attr)
+                        else:
+                            # Fallback
+                            if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
+                                upload_attributes.extend(event.message.document.attributes)
+                    else:
+                        # Outros arquivos
+                        if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
+                             upload_attributes.extend(event.message.document.attributes)
+                    # --------------------------------------------------
+
+                    # 2. Envia para a nuvem com os atributos corrigidos
+                    saved_msg = await userbot.send_file(
+                        'me', 
+                        temp_path, 
+                        caption=f"Mídia Editada ID {state['edit_id']}",
+                        attributes=upload_attributes, # O PULO DO GATO
+                        supports_streaming=True
+                    )
+
+                    # 3. Processa o retorno para salvar no JSON
                     media = saved_msg.media
                     saved_cloud_media = None
                     
@@ -502,7 +561,6 @@ async def setup_command_handlers(client, storage, teleshare):
                             "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
                         }
                     elif isinstance(media, types.MessageMediaDocument):
-                        # EXTRAIR ATRIBUTOS (O PULO DO GATO)
                         attributes_list = []
                         if hasattr(media.document, 'attributes'):
                             for attr in media.document.attributes:
@@ -522,7 +580,6 @@ async def setup_command_handlers(client, storage, teleshare):
                                         "title": attr.title,
                                         "performer": attr.performer
                                     })
-                                # Outros atributos podem ser adicionados aqui se necessário
 
                         saved_cloud_media = {
                             "type": "cloud_ref",
@@ -530,19 +587,20 @@ async def setup_command_handlers(client, storage, teleshare):
                             "id": media.document.id,
                             "access_hash": media.document.access_hash,
                             "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8'),
-                            "attributes": attributes_list # SALVANDO ATRIBUTOS
+                            "attributes": attributes_list
                         }
                         
                     if saved_cloud_media:
-                        state["message_data"]["media"].append(saved_cloud_media)
-                        await msg_temp.edit(f"✅ Mídia salva na nuvem com metadados! Total: {len(state['message_data']['media'])}.")
+                        # Substitui a lista de mídia antiga pela nova
+                        state["message_data"]["media"] = [saved_cloud_media]
+                        await msg_temp.edit(f"✅ Mídia atualizada com sucesso!")
                     
                     if os.path.exists(temp_path):
-                        os.remove(temp_path) 
-                    
+                        os.remove(temp_path)
+
                 except Exception as e:
-                    logger.error(f"Falha no processo de cloud: {e}")
-                    await msg_temp.edit(f"❌ Erro ao salvar mídia: {str(e)}")
+                    logger.error(f"Erro na edição de mídia: {e}")
+                    await msg_temp.edit(f"❌ Erro: {str(e)}")
                     if 'temp_path' in locals() and os.path.exists(temp_path):
                         os.remove(temp_path)
             return
