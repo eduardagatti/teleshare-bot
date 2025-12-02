@@ -20,12 +20,13 @@ from telethon.tl.types import (
     MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntityMention,
     MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand,
     MessageEntitySpoiler,
-    InputPhoto, InputDocument
+    InputPhoto, InputDocument,
+    DocumentAttributeVideo, DocumentAttributeAudio
 )
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 02/12/2025: Correção Final - Cloud ID (Simples e Funcional!)
+# Atualizado em 02/12/2025: Correção Final - Cloud ID (Com Atributos de Vídeo)
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -311,6 +312,25 @@ class TeleShare:
                                             if isinstance(item, dict) and item.get("type") == "cloud_ref":
                                                 try:
                                                     file_ref = base64.b64decode(item["file_reference"])
+                                                    
+                                                    # RECONSTRUÇÃO DOS ATRIBUTOS
+                                                    attributes = []
+                                                    for attr in item.get("attributes", []):
+                                                        if attr["type"] == "video":
+                                                            attributes.append(DocumentAttributeVideo(
+                                                                duration=attr["duration"],
+                                                                w=attr["w"],
+                                                                h=attr["h"],
+                                                                round_message=attr["round_message"],
+                                                                supports_streaming=attr["supports_streaming"]
+                                                            ))
+                                                        elif attr["type"] == "audio":
+                                                            attributes.append(DocumentAttributeAudio(
+                                                                duration=attr["duration"],
+                                                                title=attr.get("title"),
+                                                                performer=attr.get("performer")
+                                                            ))
+
                                                     if item["media_type"] == "photo":
                                                         files_to_send.append(InputPhoto(
                                                             id=item["id"],
@@ -318,6 +338,8 @@ class TeleShare:
                                                             file_reference=file_ref
                                                         ))
                                                     elif item["media_type"] == "document":
+                                                        # InputDocument não aceita attributes diretamente no construtor
+                                                        # Eles são passados no send_file
                                                         files_to_send.append(InputDocument(
                                                             id=item["id"],
                                                             access_hash=item["access_hash"],
@@ -339,14 +361,21 @@ class TeleShare:
 
                                         file_to_send = files_to_send if len(files_to_send) > 1 else files_to_send[0]
                                         
-                                        await client.send_file(
-                                            int(dest_id),
-                                            file=file_to_send,
-                                            caption=final_text,
-                                            formatting_entities=final_entities, # Entidades Manuais
-                                            force_document=False,
-                                            parse_mode=None
-                                        )
+                                        # Passa os atributos se for vídeo único (Telethon aplica automaticamente se possível, mas forçar ajuda)
+                                        # Nota: attributes só funciona para envio de arquivo único no send_file, não lista.
+                                        # Se for álbum, o Telethon infere do InputMedia.
+                                        send_kwargs = {
+                                            "file": file_to_send,
+                                            "caption": final_text,
+                                            "formatting_entities": final_entities,
+                                            "force_document": False,
+                                            "parse_mode": None
+                                        }
+                                        
+                                        if len(files_to_send) == 1 and attributes:
+                                            send_kwargs["attributes"] = attributes
+
+                                        await client.send_file(int(dest_id), **send_kwargs)
                                         logger.info(f"Mídia(s) com entidades enviada(s) para {dest_id}")
                                     else:
                                         await client.send_message(

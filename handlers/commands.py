@@ -473,6 +473,7 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 await event.respond("Texto (e emojis/formatação) salvo. Envie mídias se houver, ou /done para finalizar.")
             
+            # --- ESTRATÉGIA "SAVED MESSAGES" COM ATRIBUTOS ---
             if event.message.media:
                 userbot = state["teleshare"].clients.get(state["phone"])
                 if not userbot:
@@ -482,8 +483,13 @@ async def setup_command_handlers(client, storage, teleshare):
                 msg_temp = await event.respond("🔄 Processando mídia para a nuvem do seu Userbot...")
                 
                 try:
+                    # 1. Baixar temporariamente
                     temp_path = await event.message.download_media()
+                    
+                    # 2. Userbot faz upload para si mesmo
                     saved_msg = await userbot.send_file('me', temp_path, caption=f"Mídia de Agendamento - Não Apagar")
+                    
+                    # 3. Extrair dados da mídia QUE AGORA PERTENCE AO USERBOT
                     media = saved_msg.media
                     saved_cloud_media = None
                     
@@ -496,17 +502,40 @@ async def setup_command_handlers(client, storage, teleshare):
                             "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
                         }
                     elif isinstance(media, types.MessageMediaDocument):
+                        # EXTRAIR ATRIBUTOS (O PULO DO GATO)
+                        attributes_list = []
+                        if hasattr(media.document, 'attributes'):
+                            for attr in media.document.attributes:
+                                if isinstance(attr, types.DocumentAttributeVideo):
+                                    attributes_list.append({
+                                        "type": "video",
+                                        "duration": attr.duration,
+                                        "w": attr.w,
+                                        "h": attr.h,
+                                        "round_message": attr.round_message,
+                                        "supports_streaming": attr.supports_streaming
+                                    })
+                                elif isinstance(attr, types.DocumentAttributeAudio):
+                                    attributes_list.append({
+                                        "type": "audio",
+                                        "duration": attr.duration,
+                                        "title": attr.title,
+                                        "performer": attr.performer
+                                    })
+                                # Outros atributos podem ser adicionados aqui se necessário
+
                         saved_cloud_media = {
                             "type": "cloud_ref",
                             "media_type": "document",
                             "id": media.document.id,
                             "access_hash": media.document.access_hash,
-                            "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8')
+                            "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8'),
+                            "attributes": attributes_list # SALVANDO ATRIBUTOS
                         }
                         
                     if saved_cloud_media:
                         state["message_data"]["media"].append(saved_cloud_media)
-                        await msg_temp.edit(f"✅ Mídia salva na nuvem pessoal! Total: {len(state['message_data']['media'])}.")
+                        await msg_temp.edit(f"✅ Mídia salva na nuvem com metadados! Total: {len(state['message_data']['media'])}.")
                     
                     if os.path.exists(temp_path):
                         os.remove(temp_path) 
@@ -518,7 +547,7 @@ async def setup_command_handlers(client, storage, teleshare):
                         os.remove(temp_path)
             return
 
-        # --- NOVA FUNÇÃO DE EDIÇÃO DE AGENDAMENTO ---
+        # --- COMANDO DE EDIÇÃO (COM A MESMA LÓGICA DE ATRIBUTOS) ---
         if state["state"] == "waiting_schedule_edit_media":
             if message.lower() == '/done':
                 # Salva as alterações
@@ -531,7 +560,7 @@ async def setup_command_handlers(client, storage, teleshare):
 
             if event.message.text:
                 state["message_data"]["text"] = event.message.raw_text
-                # Logica de entidades igual ao schedule normal
+                # Logica de entidades
                 if event.message.entities:
                     serialized_entities = []
                     for ent in event.message.entities:
@@ -573,17 +602,39 @@ async def setup_command_handlers(client, storage, teleshare):
                             "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
                         }
                     elif isinstance(media, types.MessageMediaDocument):
+                        # EXTRAIR ATRIBUTOS TAMBÉM NA EDIÇÃO
+                        attributes_list = []
+                        if hasattr(media.document, 'attributes'):
+                            for attr in media.document.attributes:
+                                if isinstance(attr, types.DocumentAttributeVideo):
+                                    attributes_list.append({
+                                        "type": "video",
+                                        "duration": attr.duration,
+                                        "w": attr.w,
+                                        "h": attr.h,
+                                        "round_message": attr.round_message,
+                                        "supports_streaming": attr.supports_streaming
+                                    })
+                                elif isinstance(attr, types.DocumentAttributeAudio):
+                                    attributes_list.append({
+                                        "type": "audio",
+                                        "duration": attr.duration,
+                                        "title": attr.title,
+                                        "performer": attr.performer
+                                    })
+
                         saved_cloud_media = {
                             "type": "cloud_ref",
                             "media_type": "document",
                             "id": media.document.id,
                             "access_hash": media.document.access_hash,
-                            "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8')
+                            "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8'),
+                            "attributes": attributes_list # SALVANDO ATRIBUTOS
                         }
                         
                     if saved_cloud_media:
                         state["message_data"]["media"].append(saved_cloud_media)
-                        await msg_temp.edit(f"✅ Mídia atualizada! Total: {len(state['message_data']['media'])}.")
+                        await msg_temp.edit(f"✅ Mídia atualizada com metadados! Total: {len(state['message_data']['media'])}.")
                     
                     if os.path.exists(temp_path):
                         os.remove(temp_path)
@@ -636,6 +687,21 @@ async def setup_command_handlers(client, storage, teleshare):
                          f"Ativa: {'Sim' if msg['active'] else 'Não'}\n\n")
         await event.respond(response)
 
+    @client.on(events.NewMessage(pattern='/schedule_remove'))
+    async def schedule_remove_command(event):
+        msg = event.message.text.split()
+        if len(msg) < 2:
+            await event.respond("**Uso do comando schedule_remove:**\n\n/schedule_remove <ID> - Remover mensagem agendada")
+            return
+        try:
+            scheduled_id = int(msg[1])
+            if teleshare.session_storage.delete_scheduled_message(scheduled_id):
+                await event.respond(f"Mensagem agendada ID {scheduled_id} removida com sucesso.")
+            else:
+                await event.respond(f"Erro ao remover mensagem agendada ID {scheduled_id}.")
+        except Exception as e:
+            await event.respond(f"Erro ao processar comando: {str(e)}")
+
     @client.on(events.NewMessage(pattern='/help'))
     async def help_command(event):
         help_text = (
@@ -648,7 +714,7 @@ async def setup_command_handlers(client, storage, teleshare):
             "/blacklist - Configurar lista de palavras bloqueadas\n"
             "/watermark - Configurar marca d'água para imagens\n"
             "/schedule - Agendar mensagens\n"
-            "/schedule_edit <ID> - Editar mensagem agendada\n" 
+            "/schedule_edit <ID> - Editar mensagem agendada\n"
             "/schedule_list - Listar mensagens agendadas\n"
             "/schedule_remove - Remover mensagem agendada\n"
             "/config - Ver configurações atuais\n"
