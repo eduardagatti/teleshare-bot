@@ -1,4 +1,4 @@
-#teleshare.py
+# teleshare.py
 import logging
 import asyncio
 import os
@@ -26,7 +26,7 @@ from telethon.tl.types import (
 
 logger = logging.getLogger(__name__)
 
-# Atualizado em 02/12/2025: Correção Final - Cloud ID (Com Atributos de Vídeo)
+# Atualizado em 02/12/2025: Correção Final - Cloud ID (Com Atributos de Vídeo e Refresh Token)
 
 class TeleShare:
     def __init__(self, api_id, api_hash, redirections_file, users_file, sessions_dir, database_url=None, bot_client=None):
@@ -308,8 +308,25 @@ class TeleShare:
                                         
                                         # Processar cada item da lista de mídia
                                         for item in media_list:
-                                            # Lógica Nuvem (Simples e Funcional)
-                                            if isinstance(item, dict) and item.get("type") == "cloud_ref":
+                                            # Nova Lógica: Tentar buscar a mensagem original (Refresh Token)
+                                            file_to_send_item = None
+                                            
+                                            # Se tivermos as coordenadas da mensagem original salvas
+                                            if isinstance(item, dict) and item.get("saved_source_chat") and item.get("saved_source_id"):
+                                                try:
+                                                    # Busca a mensagem fresca direto do Telegram
+                                                    fresh_msg = await client.get_messages(
+                                                        int(item["saved_source_chat"]), 
+                                                        ids=int(item["saved_source_id"])
+                                                    )
+                                                    if fresh_msg and fresh_msg.media:
+                                                        file_to_send_item = fresh_msg.media
+                                                        logger.info(f"Mídia recuperada com token fresco da fonte: {item['saved_source_id']}")
+                                                except Exception as e_fetch:
+                                                    logger.error(f"Falha ao buscar mídia original para refresh: {e_fetch}")
+
+                                            # Se não conseguiu buscar a fresca (ou não tem source salvo), tenta usar o JSON antigo (Backup/Legacy)
+                                            if not file_to_send_item and isinstance(item, dict) and item.get("type") == "cloud_ref":
                                                 try:
                                                     file_ref = base64.b64decode(item["file_reference"])
                                                     
@@ -332,28 +349,29 @@ class TeleShare:
                                                             ))
 
                                                     if item["media_type"] == "photo":
-                                                        files_to_send.append(InputPhoto(
+                                                        file_to_send_item = InputPhoto(
                                                             id=item["id"],
                                                             access_hash=item["access_hash"],
                                                             file_reference=file_ref
-                                                        ))
+                                                        )
                                                     elif item["media_type"] == "document":
-                                                        # InputDocument não aceita attributes diretamente no construtor
-                                                        # Eles são passados no send_file
-                                                        files_to_send.append(InputDocument(
+                                                        file_to_send_item = InputDocument(
                                                             id=item["id"],
                                                             access_hash=item["access_hash"],
                                                             file_reference=file_ref
-                                                        ))
+                                                        )
                                                 except Exception as e:
-                                                    logger.error(f"Erro ao reconstruir Cloud Media: {e}")
+                                                    logger.error(f"Erro ao reconstruir Cloud Media antigo: {e}")
                                             
-                                            # Lógica Legado (Caminho local)
+                                            # Lógica para arquivos locais
                                             elif isinstance(item, str):
                                                 if os.path.exists(item):
-                                                    files_to_send.append(item)
+                                                    file_to_send_item = item
                                                 else:
                                                     logger.warning(f"Arquivo local não encontrado: {item}")
+
+                                            if file_to_send_item:
+                                                files_to_send.append(file_to_send_item)
 
                                         if not files_to_send:
                                             logger.error(f"Nenhuma mídia válida encontrada para envio no ID {msg_id}")
@@ -361,9 +379,8 @@ class TeleShare:
 
                                         file_to_send = files_to_send if len(files_to_send) > 1 else files_to_send[0]
                                         
-                                        # Passa os atributos se for vídeo único (Telethon aplica automaticamente se possível, mas forçar ajuda)
-                                        # Nota: attributes só funciona para envio de arquivo único no send_file, não lista.
-                                        # Se for álbum, o Telethon infere do InputMedia.
+                                        # Passa os atributos se for vídeo único e usando método antigo
+                                        # (Para o método novo 'file_to_send_item', os atributos já vêm com o objeto media)
                                         send_kwargs = {
                                             "file": file_to_send,
                                             "caption": final_text,
@@ -372,7 +389,8 @@ class TeleShare:
                                             "parse_mode": None
                                         }
                                         
-                                        if len(files_to_send) == 1 and attributes:
+                                        # Só aplicamos attributes manualmente se construímos o objeto manualmente e é um só
+                                        if len(files_to_send) == 1 and isinstance(file_to_send, (InputDocument, InputPhoto)) and 'attributes' in locals() and attributes:
                                             send_kwargs["attributes"] = attributes
 
                                         await client.send_file(int(dest_id), **send_kwargs)

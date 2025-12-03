@@ -1,9 +1,10 @@
+# handlers/commands.py
 import logging
 import os
 import base64
 import subprocess # Necessário para rodar o ffprobe
 import json
-from telethon.tl.types import DocumentAttributeVideo # Certifique-se que isso já está importado
+from telethon.tl.types import DocumentAttributeVideo
 from telethon import events, Button
 from telethon.tl import functions, types
 from utils.filters import validate_phone_number
@@ -540,12 +541,11 @@ async def setup_command_handlers(client, storage, teleshare):
                     # --------------------------------------------------
 
                     # 2. Envia para a nuvem com os atributos corrigidos
-                    # CORREÇÃO: Removido state['edit_id'] pois não existe na criação e adicionado legenda genérica
                     saved_msg = await userbot.send_file(
                         'me', 
                         temp_path, 
                         caption="Mídia de Agendamento - Não Apagar", 
-                        attributes=upload_attributes, # O PULO DO GATO
+                        attributes=upload_attributes, 
                         supports_streaming=True
                     )
 
@@ -553,13 +553,20 @@ async def setup_command_handlers(client, storage, teleshare):
                     media = saved_msg.media
                     saved_cloud_media = None
                     
+                    # --- ATUALIZAÇÃO PARA CANAL COFRE (Refresh Token) ---
+                    source_chat = saved_msg.chat_id
+                    source_msg_id = saved_msg.id
+                    # ----------------------------------------------------
+                    
                     if isinstance(media, types.MessageMediaPhoto):
                         saved_cloud_media = {
                             "type": "cloud_ref",
                             "media_type": "photo",
                             "id": media.photo.id,
                             "access_hash": media.photo.access_hash,
-                            "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
+                            "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8'),
+                            "saved_source_chat": source_chat, # Novo campo
+                            "saved_source_id": source_msg_id  # Novo campo
                         }
                     elif isinstance(media, types.MessageMediaDocument):
                         attributes_list = []
@@ -588,7 +595,9 @@ async def setup_command_handlers(client, storage, teleshare):
                             "id": media.document.id,
                             "access_hash": media.document.access_hash,
                             "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8'),
-                            "attributes": attributes_list # SALVANDO ATRIBUTOS
+                            "attributes": attributes_list,
+                            "saved_source_chat": source_chat, # Novo campo
+                            "saved_source_id": source_msg_id  # Novo campo
                         }
                         
                     if saved_cloud_media:
@@ -605,7 +614,7 @@ async def setup_command_handlers(client, storage, teleshare):
                         os.remove(temp_path)
             return
 
-        # --- COMANDO DE EDIÇÃO (COM A MESMA LÓGICA DE ATRIBUTOS) ---
+        # --- COMANDO DE EDIÇÃO (COM A MESMA LÓGICA DE ATRIBUTOS E CANAL COFRE) ---
         if state["state"] == "waiting_schedule_edit_media":
             if message.lower() == '/done':
                 # Salva as alterações
@@ -649,29 +658,25 @@ async def setup_command_handlers(client, storage, teleshare):
                     # 1. Baixar temporariamente
                     temp_path = await event.message.download_media()
                     
-                    # --- LÓGICA DE METADADOS (IGUAL AO AGENDAMENTO) ---
+                    # --- LÓGICA DE METADADOS ---
                     upload_attributes = []
-                    # Verifica se é vídeo para extrair dados corretos com FFmpeg
                     if event.message.file and event.message.file.mime_type.startswith('video/'):
                         video_attr = extract_video_metadata(temp_path)
                         if video_attr:
                             upload_attributes.append(video_attr)
                         else:
-                            # Fallback
                             if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
                                 upload_attributes.extend(event.message.document.attributes)
                     else:
-                        # Outros arquivos
                         if hasattr(event.message, 'document') and hasattr(event.message.document, 'attributes'):
                              upload_attributes.extend(event.message.document.attributes)
-                    # --------------------------------------------------
 
-                    # 2. Envia para a nuvem com os atributos corrigidos
+                    # 2. Envia para a nuvem
                     saved_msg = await userbot.send_file(
                         'me', 
                         temp_path, 
                         caption=f"Mídia Editada ID {state.get('edit_id', 'Unknown')}",
-                        attributes=upload_attributes, # O PULO DO GATO
+                        attributes=upload_attributes,
                         supports_streaming=True
                     )
 
@@ -679,13 +684,20 @@ async def setup_command_handlers(client, storage, teleshare):
                     media = saved_msg.media
                     saved_cloud_media = None
                     
+                    # --- ATUALIZAÇÃO PARA CANAL COFRE (Refresh Token) ---
+                    source_chat = saved_msg.chat_id
+                    source_msg_id = saved_msg.id
+                    # ----------------------------------------------------
+                    
                     if isinstance(media, types.MessageMediaPhoto):
                         saved_cloud_media = {
                             "type": "cloud_ref",
                             "media_type": "photo",
                             "id": media.photo.id,
                             "access_hash": media.photo.access_hash,
-                            "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8')
+                            "file_reference": base64.b64encode(media.photo.file_reference).decode('utf-8'),
+                            "saved_source_chat": source_chat, # Novo campo
+                            "saved_source_id": source_msg_id  # Novo campo
                         }
                     elif isinstance(media, types.MessageMediaDocument):
                         attributes_list = []
@@ -714,7 +726,9 @@ async def setup_command_handlers(client, storage, teleshare):
                             "id": media.document.id,
                             "access_hash": media.document.access_hash,
                             "file_reference": base64.b64encode(media.document.file_reference).decode('utf-8'),
-                            "attributes": attributes_list # SALVANDO ATRIBUTOS
+                            "attributes": attributes_list,
+                            "saved_source_chat": source_chat, # Novo campo
+                            "saved_source_id": source_msg_id  # Novo campo
                         }
                         
                     if saved_cloud_media:
