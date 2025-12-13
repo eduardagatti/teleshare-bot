@@ -11,15 +11,13 @@ from PIL import Image, ImageDraw, ImageFont
 
 from utils.filters import should_filter_message, filter_by_keyword
 
-# FIX 30/11/2025: correção completa da formatação no repasse de mensagens (igual ao agendamento)
-
-# Importação das Entidades
+# Importação das Entidades (Adicionado MessageMediaWebPage e Unsupported)
 from telethon.tl.types import (
     MessageEntityBold, MessageEntityItalic, MessageEntityStrike,
     MessageEntityUnderline, MessageEntityCode, MessageEntityPre,
     MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntityMention,
     MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand,
-    MessageEntitySpoiler
+    MessageEntitySpoiler, MessageMediaWebPage, MessageMediaUnsupported
 )
 
 logger = logging.getLogger(__name__)
@@ -47,7 +45,6 @@ def len_utf16(text):
 def parse_markdown_manually(text):
     """
     Processa Markdown simples (Bold, Italic, Link) manualmente.
-    Implementa a lógica exata de substituição e REAJUSTE de offsets do teleshare.py.
     """
     if not text:
         return "", []
@@ -145,15 +142,11 @@ async def apply_text_transformations(raw_text, original_entities, transformation
     if raw_text is None:
         raw_text = ""
 
-    # === 1. Processar Markdown literal que possa estar no raw_text ===
     parsed_text, parsed_entities = parse_markdown_manually(raw_text)
     result_text = parsed_text
     result_entities = copy.deepcopy(original_entities or []) + parsed_entities
-    # Se o Telegram já tinha parseado (link com menu), parsed_entities = [], result_entities = original_entities (preservado 100%)
-    # Se veio literal [texto](url), parsed_entities tem a entidade correta, original_entities provavelmente vazio
 
     if transformations:
-        # === 2. Replacements com ajuste perfeito de offset ===
         if "replacements" in transformations:
             for old, new in transformations["replacements"]:
                 if not old:
@@ -176,7 +169,6 @@ async def apply_text_transformations(raw_text, original_entities, transformation
 
                     result_text = result_text[:start_py] + new + result_text[end_py:]
 
-        # === 3. Formato (prefix/suffix) ===
         if "format" in transformations:
             template = transformations["format"]
             
@@ -202,7 +194,6 @@ async def apply_text_transformations(raw_text, original_entities, transformation
             else:
                 result_text, result_entities = parse_markdown_manually(template)
 
-    # === 4. Sempre processar [[Texto|url]] no texto final ===
     result_text, result_entities = apply_custom_links(result_text, result_entities)
 
     return result_text, result_entities
@@ -287,73 +278,85 @@ async def setup_message_handlers(client, storage):
                 albums_pending[f"{album_key}_processed"] = True
                 album_messages = albums_pending[album_key]
 
-                for dest_id in config["destinations"]:
-                    try:
-                        files = []
-                        caption = None
-                        caption_entities = None
+                try:
+                    for dest_id in config["destinations"]:
+                        try:
+                            files = []
+                            caption = None
+                            caption_entities = None
 
-                        for msg, _ in album_messages:
-                            if msg.raw_text:  # ← mudado para raw_text
-                                trans_config = config.get("transformations", {}).get("text", {})
-                                target_text, target_entities = await apply_text_transformations(
-                                    msg.raw_text,  # ← raw_text
-                                    msg.entities,
-                                    trans_config
-                                )
-                                caption = target_text
-                                caption_entities = target_entities
-                                break
+                            for msg, _ in album_messages:
+                                if msg.raw_text:
+                                    trans_config = config.get("transformations", {}).get("text", {})
+                                    target_text, target_entities = await apply_text_transformations(
+                                        msg.raw_text,
+                                        msg.entities,
+                                        trans_config
+                                    )
+                                    caption = target_text
+                                    caption_entities = target_entities
+                                    break
 
-                        for album_msg, _ in album_messages:
-                            file = album_msg.media
-                            if hasattr(album_msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
-                                img_bytes = await client.download_media(album_msg.media, bytes)
-                                file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
-                            files.append(file)
+                            for album_msg, _ in album_messages:
+                                file = album_msg.media
+                                if hasattr(album_msg.media, 'photo') and config.get("transformations", {}).get("watermark"):
+                                    img_bytes = await client.download_media(album_msg.media, bytes)
+                                    file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
+                                files.append(file)
 
-                        sent = await client.send_file(
-                            int(dest_id),
-                            file=files,
-                            caption=caption,
-                            formatting_entities=caption_entities,
-                            parse_mode=None,
-                            album=True,
-                            reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
-                        )
+                            sent = await client.send_file(
+                                int(dest_id),
+                                file=files,
+                                caption=caption,
+                                formatting_entities=caption_entities,
+                                parse_mode=None,
+                                album=True,
+                                reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                            )
 
-                        sent_list = sent if isinstance(sent, list) else [sent]
-                        for idx, (orig_msg, _) in enumerate(album_messages):
-                            redirected_messages[chat_id][orig_msg.id] = redirected_messages[chat_id].get(orig_msg.id, {})
-                            if idx < len(sent_list):
-                                redirected_messages[chat_id][orig_msg.id][dest_id] = sent_list[idx].id
+                            sent_list = sent if isinstance(sent, list) else [sent]
+                            for idx, (orig_msg, _) in enumerate(album_messages):
+                                redirected_messages[chat_id][orig_msg.id] = redirected_messages[chat_id].get(orig_msg.id, {})
+                                if idx < len(sent_list):
+                                    redirected_messages[chat_id][orig_msg.id][dest_id] = sent_list[idx].id
 
-                    except Exception as e:
-                        logger.error(f"Erro ao enviar álbum para {dest_id}: {e}")
-
-                if dest_id == config["destinations"][-1]:
-                    del albums_pending[album_key]
+                        except Exception as e:
+                            logger.error(f"Erro ao enviar álbum para {dest_id}: {e}")
+                finally:
+                    # FIX: Limpeza robusta para evitar memory leak ou processamento duplicado
+                    if dest_id == config["destinations"][-1]:
+                        if album_key in albums_pending:
+                            del albums_pending[album_key]
+                        if f"{album_key}_processed" in albums_pending:
+                            del albums_pending[f"{album_key}_processed"]
                 continue
 
             # ===================== MENSAGENS NORMAIS =====================
             for dest_id in config["destinations"]:
                 try:
+                    # FIX: Reset explícito da variável para evitar ghost media
+                    file_to_send = None
+
                     trans_config = config.get("transformations", {}).get("text", {})
                     target_text, target_entities = await apply_text_transformations(
-                        message.raw_text or "",  # ← aqui também raw_text
+                        message.raw_text or "",
                         message.entities,
                         trans_config
                     )
 
-                    file = message.media
-                    if message.media and hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
-                        img_bytes = await client.download_media(message.media, bytes)
-                        file = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
+                    # FIX: Tratamento explícito de WebPage (Link Preview) vs Arquivo Real
+                    is_web_page = isinstance(message.media, (MessageMediaWebPage, MessageMediaUnsupported))
 
-                    if message.media:
+                    if message.media and not is_web_page:
+                        file_to_send = message.media
+                        if hasattr(message.media, 'photo') and config.get("transformations", {}).get("watermark"):
+                            img_bytes = await client.download_media(message.media, bytes)
+                            file_to_send = await add_watermark_to_image(img_bytes, config["transformations"]["watermark"])
+
+                    if file_to_send:
                         sent_message = await client.send_file(
                             int(dest_id),
-                            file=file,
+                            file=file_to_send,
                             caption=target_text if target_text else None,
                             formatting_entities=target_entities,
                             parse_mode=None,
@@ -365,7 +368,8 @@ async def setup_message_handlers(client, storage):
                             target_text or "",
                             formatting_entities=target_entities,
                             parse_mode=None,
-                            reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None
+                            reply_to=message.reply_to_msg_id if config.get("process_reply", False) else None,
+                            link_preview=True 
                         )
 
                     redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(message.id, {})
