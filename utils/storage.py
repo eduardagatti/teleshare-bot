@@ -95,6 +95,30 @@ class Storage:
     
         return True
     
+    def update_redirection_channels(self, phone_number, redirection_id, source_ids, destination_ids):
+        """Atualiza apenas as fontes e destinos de um redirecionamento existente, preservando configurações."""
+        if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:
+            # Converter para strings para garantir consistência
+            source_ids = [str(id) for id in source_ids]
+            destination_ids = [str(id) for id in destination_ids]
+            
+            # Atualiza apenas os campos necessários
+            self.redirections[phone_number][redirection_id]["sources"] = source_ids
+            self.redirections[phone_number][redirection_id]["destinations"] = destination_ids
+            
+            self.save_data()
+            
+            # Opcional: Solicitar backup imediato se necessário (igual ao add)
+            try:
+                from session_storage import SessionStorage
+                ss = SessionStorage()
+                ss.backup_redirections(self.redirections)
+            except Exception:
+                pass # Ignora erro de backup no edit para não travar
+                
+            return True
+        return False
+    
     def remove_redirection(self, phone_number, redirection_id):
         """Remove uma configuração de redirecionamento"""
         if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:

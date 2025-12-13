@@ -214,14 +214,28 @@ async def setup_command_handlers(client, storage, teleshare):
                 for d in corrected_destinations:
                     if not d.lstrip('-').isdigit():
                         raise ValueError(f"ID de destino inválido: {d}")
-                if storage.add_redirection(state["phone"], state["redirection_id"], corrected_sources, corrected_destinations):
-                    await event.respond(
-                        f"Redirecionamento '{state['redirection_id']}' adicionado com sucesso.\n\n"
-                        f"Fontes: {', '.join(corrected_sources)}\n"
-                        f"Destinos: {', '.join(corrected_destinations)}"
-                    )
+                
+                # LÓGICA DE EDIÇÃO VS ADIÇÃO
+                if state.get("is_edit"):
+                    if storage.update_redirection_channels(state["phone"], state["redirection_id"], corrected_sources, corrected_destinations):
+                        await event.respond(
+                            f"✅ Redirecionamento '{state['redirection_id']}' atualizado com sucesso!\n\n"
+                            f"Novas Fontes: {', '.join(corrected_sources)}\n"
+                            f"Novos Destinos: {', '.join(corrected_destinations)}\n\n"
+                            "⚠️ As configurações de filtros e agendamentos foram mantidas."
+                        )
+                    else:
+                        await event.respond(f"Erro ao atualizar redirecionamento '{state['redirection_id']}'.")
                 else:
-                    await event.respond(f"Erro ao adicionar redirecionamento '{state['redirection_id']}'")
+                    if storage.add_redirection(state["phone"], state["redirection_id"], corrected_sources, corrected_destinations):
+                        await event.respond(
+                            f"Redirecionamento '{state['redirection_id']}' adicionado com sucesso.\n\n"
+                            f"Fontes: {', '.join(corrected_sources)}\n"
+                            f"Destinos: {', '.join(corrected_destinations)}"
+                        )
+                    else:
+                        await event.respond(f"Erro ao adicionar redirecionamento '{state['redirection_id']}'")
+                
                 del user_states[user_id]
             except Exception as e:
                 await event.respond(
@@ -854,11 +868,13 @@ async def setup_command_handlers(client, storage, teleshare):
             await event.respond(
                 "**Uso do comando redirection:**\n\n"
                 "/redirection add <nome> - Adicionar novo redirecionamento\n"
+                "/redirection edit <nome> - Editar fontes/destinos existentes\n"
                 "/redirection remove <nome> - Remover redirecionamento\n"
                 "/redirection list - Listar redirecionamentos\n"
                 "/redirection status <nome> <on|off> - Ativar/desativar redirecionamento"
             )
             return
+        
         if len(msg) >= 2:
             action = msg[1].lower()
             phone = None
@@ -867,6 +883,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 if me.id == event.sender_id:
                     phone = p
                     break
+            
             if action == "list":
                 redirections = storage.get_redirections(phone)
                 if not redirections:
@@ -880,6 +897,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     response += f"**{redir_id}** - {status}\nFontes: {sources}\nDestinos: {destinations}\n\n"
                 await event.respond(response)
                 return
+
             if action == "add" and len(msg) >= 3:
                 if not phone:
                     await event.respond("Conecte uma conta primeiro com /connect.")
@@ -887,10 +905,11 @@ async def setup_command_handlers(client, storage, teleshare):
                 redirection_id = msg[2]
                 redirections = storage.get_redirections(phone)
                 if redirections and redirection_id in redirections:
-                    await event.respond(f"Já existe um redirecionamento com o nome '{redirection_id}'.")
+                    await event.respond(f"Já existe um redirecionamento com o nome '{redirection_id}'. Use '/redirection edit {redirection_id}' para alterar.")
                     return
+                
                 await event.respond(
-                    f"Redirecionamento '{redirection_id}':\n\n"
+                    f"🆕 **Criando Repasse '{redirection_id}':**\n\n"
                     "Envie as IDs de fonte e destino no formato:\n"
                     "FONTE1,FONTE2 - DESTINO1,DESTINO2\n\n"
                     "Use /chats para listar as IDs disponíveis."
@@ -899,9 +918,43 @@ async def setup_command_handlers(client, storage, teleshare):
                 user_states[user_id] = {
                     "state": "waiting_sources_destinations",
                     "redirection_id": redirection_id,
-                    "phone": phone
+                    "phone": phone,
+                    "is_edit": False 
                 }
                 return
+
+            if action == "edit" and len(msg) >= 3:
+                if not phone:
+                    await event.respond("Conecte uma conta primeiro com /connect.")
+                    return
+                redirection_id = msg[2]
+                redirections = storage.get_redirections(phone)
+                
+                if not redirections or redirection_id not in redirections:
+                    await event.respond(f"❌ Não existe um redirecionamento chamado '{redirection_id}'. Use 'add' para criar.")
+                    return
+
+                current_config = redirections[redirection_id]
+                current_sources = ", ".join(current_config.get("sources", []))
+                current_dests = ", ".join(current_config.get("destinations", []))
+                
+                await event.respond(
+                    f"✏️ **Editando Repasse '{redirection_id}':**\n\n"
+                    f"Atual Fontes: {current_sources}\n"
+                    f"Atual Destinos: {current_dests}\n\n"
+                    "Envie a **NOVA** configuração completa de fontes e destinos:\n"
+                    "FONTE1,FONTE2 - DESTINO1,DESTINO2\n\n"
+                    "💡 Dica: Copie os IDs atuais acima e adicione/remova o que desejar."
+                )
+                user_id = event.sender_id
+                user_states[user_id] = {
+                    "state": "waiting_sources_destinations",
+                    "redirection_id": redirection_id,
+                    "phone": phone,
+                    "is_edit": True 
+                }
+                return
+
             if action == "remove" and len(msg) >= 3:
                 if not phone:
                     await event.respond("Conecte uma conta primeiro com /connect.")
@@ -912,6 +965,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 else:
                     await event.respond(f"Redirecionamento '{redirection_id}' não encontrado.")
                 return
+
             if action == "status" and len(msg) >= 4:
                 if not phone:
                     await event.respond("Conecte uma conta primeiro com /connect.")
@@ -924,6 +978,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 else:
                     await event.respond(f"Redirecionamento '{redirection_id}' não encontrado.")
                 return
+
         await event.respond("Comando inválido. Use /redirection para ver as opções disponíveis.")
 
     @client.on(events.NewMessage(pattern='/filters'))
