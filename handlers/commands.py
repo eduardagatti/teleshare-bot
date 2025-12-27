@@ -396,13 +396,33 @@ async def setup_command_handlers(client, storage, teleshare):
                 ]
             )
 
-        # --- EXECUÇÃO DE EXCLUSÃO DE GRUPO ---
+        # --- EXECUÇÃO DE EXCLUSÃO DE GRUPO (CORRIGIDO REFRESH) ---
         elif data.startswith("del_group_do:"):
             target_rid = data.split(":")[1]
             teleshare.session_storage.delete_scheduled_messages_by_redirection_id(phone, target_rid)
             
             await event.answer("✅ Mensagens removidas!", alert=False)
-            await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_list"))
+            
+            # --- ATUALIZAÇÃO MANUAL DA TELA ---
+            # Em vez de chamar callback_handler, reconstruímos a lista aqui
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
+            
+            if not scheduled:
+                await event.edit("📭 **Nenhum agendamento (ativo ou inativo).**", 
+                               buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]])
+            else:
+                groups = {}
+                for msg in scheduled:
+                    for rid in msg['redirection_ids']:
+                        if rid not in groups: groups[rid] = []
+                        groups[rid].append(msg)
+                
+                btns = []
+                for rid, msgs in groups.items():
+                    btns.append([Button.inline(f"📂 {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
+                
+                btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
+                await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
 
         elif data.startswith("manage_sched:"):
             sid = int(data.split(":")[1])
@@ -503,12 +523,32 @@ async def setup_command_handlers(client, storage, teleshare):
             await event.edit(f"⚠️ **Excluir permanentemente o agendamento {sid}?**", 
                            buttons=[[Button.inline("🗑️ Sim, Excluir", f"sched_do_del:{sid}".encode())], [Button.inline("🔙 Cancelar", f"manage_sched:{sid}".encode())]])
 
+        # --- EXECUÇÃO DE EXCLUSÃO INDIVIDUAL (CORRIGIDO REFRESH) ---
         elif data.startswith("sched_do_del:"):
             sid = int(data.split(":")[1])
             teleshare.session_storage.delete_scheduled_message(sid)
             
             await event.answer("✅ Agendamento excluído!", alert=False)
-            await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_list"))
+            
+            # --- ATUALIZAÇÃO MANUAL DA TELA ---
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
+            
+            if not scheduled:
+                await event.edit("📭 **Nenhum agendamento (ativo ou inativo).**", 
+                               buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]])
+            else:
+                groups = {}
+                for msg in scheduled:
+                    for rid in msg['redirection_ids']:
+                        if rid not in groups: groups[rid] = []
+                        groups[rid].append(msg)
+                
+                btns = []
+                for rid, msgs in groups.items():
+                    btns.append([Button.inline(f"📂 {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
+                
+                btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
+                await event.edit("🗑️ **Agendamento apagado.**\n\nSelecione um Sistema para continuar:", buttons=btns)
 
         elif data == "sched_add":
             if not phone: return
