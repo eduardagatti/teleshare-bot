@@ -65,7 +65,6 @@ class SessionStorage:
                         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                     ''')
-                    # Tabela corrigida e limpa
                     cursor.execute('''
                     CREATE TABLE IF NOT EXISTS scheduled_messages (
                         id SERIAL PRIMARY KEY,
@@ -211,7 +210,6 @@ class SessionStorage:
             elif schedule_type == 'once':
                 if schedule_time:
                     if schedule_time.tzinfo is None:
-                        logger.warning(f"schedule_time sem fuso horário para mensagem de {phone_number}. Deve ser UTC.")
                         schedule_time = schedule_time.replace(tzinfo=timezone.utc)
                     logger.debug(f"Salvando mensagem 'once' com schedule_time: {schedule_time} (UTC)")
                 else:
@@ -234,27 +232,36 @@ class SessionStorage:
             logger.error(f"Erro ao salvar mensagem agendada para {phone_number}: {e}")
             return None
 
-    def get_scheduled_messages(self, phone_number=None):
+    # --- GET AGENDAMENTOS (Atualizado com filtro active_only) ---
+    def get_scheduled_messages(self, phone_number=None, active_only=True):
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
+            
+            # Query base
+            query = """
+                SELECT id, phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time, active, last_sent
+                FROM scheduled_messages
+            """
+            conditions = []
+            params = []
+
             if phone_number:
-                cursor.execute(
-                    """
-                    SELECT id, phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time, active, last_sent
-                    FROM scheduled_messages WHERE phone_number = %s AND active = TRUE
-                    """,
-                    (phone_number,)
-                )
-            else:
-                cursor.execute(
-                    """
-                    SELECT id, phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time, active, last_sent
-                    FROM scheduled_messages WHERE active = TRUE
-                    """
-                )
+                conditions.append("phone_number = %s")
+                params.append(phone_number)
+            
+            if active_only:
+                conditions.append("active = TRUE")
+            
+            if conditions:
+                query += " WHERE " + " AND ".join(conditions)
+            
+            query += " ORDER BY id ASC"
+
+            cursor.execute(query, tuple(params))
             results = cursor.fetchall()
             conn.close()
+            
             scheduled = []
             for row in results:
                 daily_time = row[6]
@@ -268,14 +275,10 @@ class SessionStorage:
                                 hours = total_minutes // 60
                                 minutes = total_minutes % 60
                                 converted_daily_time = time(hour=hours, minute=minutes)
-                            else:
-                                logger.error(f"Valor inválido para daily_time: {daily_time}")
-                                continue
-                        else:
-                            continue
                     except Exception as e:
                         logger.error(f"Erro ao converter daily_time: {e}")
                         continue
+                        
                 scheduled.append({
                     "id": row[0],
                     "phone_number": row[1],
@@ -293,7 +296,6 @@ class SessionStorage:
             return []
 
     def update_scheduled_message_data(self, scheduled_id, new_message_data):
-        """Atualiza apenas o conteúdo (texto/mídia) de um agendamento existente"""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
@@ -304,23 +306,18 @@ class SessionStorage:
             )
             conn.commit()
             conn.close()
-            logger.info(f"Dados da mensagem agendada ID {scheduled_id} atualizados com sucesso.")
             return True
         except Exception as e:
             logger.error(f"Erro ao atualizar mensagem agendada ID {scheduled_id}: {e}")
             return False
-    
-    # --- NOVO MÉTODO ESSENCIAL ---
+            
     def update_scheduled_message_schedule(self, scheduled_id, schedule_type, schedule_time=None, daily_time=None):
-        """Atualiza apenas o horário e tipo de um agendamento."""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
-            
             daily_time_minutes = None
             if schedule_type == 'daily' and daily_time:
                 daily_time_minutes = daily_time.hour * 60 + daily_time.minute
-            
             cursor.execute(
                 """
                 UPDATE scheduled_messages 
@@ -331,23 +328,55 @@ class SessionStorage:
             )
             conn.commit()
             conn.close()
-            logger.info(f"Horário do agendamento ID {scheduled_id} atualizado.")
             return True
         except Exception as e:
             logger.error(f"Erro ao atualizar horário do agendamento ID {scheduled_id}: {e}")
             return False
 
-    def delete_scheduled_message(self, scheduled_id):
+    # --- NOVOS MÉTODOS DE ATIVAÇÃO/DESATIVAÇÃO ---
+
+    def set_scheduled_message_active(self, scheduled_id, active):
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
-            cursor.execute("UPDATE scheduled_messages SET active = FALSE WHERE id = %s", (scheduled_id,))
+            cursor.execute("UPDATE scheduled_messages SET active = %s WHERE id = %s", (active, scheduled_id))
             conn.commit()
             conn.close()
-            logger.info(f"Mensagem agendada ID {scheduled_id} desativada")
             return True
         except Exception as e:
-            logger.error(f"Erro ao desativar mensagem agendada ID {scheduled_id}: {e}")
+            logger.error(f"Erro ao atualizar status do agendamento {scheduled_id}: {e}")
+            return False
+
+    def set_scheduled_messages_active_by_redirection_id(self, phone_number, redirection_id, active):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE scheduled_messages SET active = %s WHERE phone_number = %s AND %s = ANY(redirection_ids)",
+                (active, phone_number, redirection_id)
+            )
+            affected = cursor.rowcount
+            conn.commit()
+            conn.close()
+            return affected
+        except Exception as e:
+            logger.error(f"Erro ao atualizar status em massa para {redirection_id}: {e}")
+            return 0
+
+    # --- MÉTODOS DE EXCLUSÃO (Agora HARD DELETE) ---
+
+    def delete_scheduled_message(self, scheduled_id):
+        """Remove permanentemente uma mensagem agendada."""
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM scheduled_messages WHERE id = %s", (scheduled_id,))
+            conn.commit()
+            conn.close()
+            logger.info(f"Mensagem agendada ID {scheduled_id} excluída permanentemente")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao excluir mensagem agendada ID {scheduled_id}: {e}")
             return False
         
     def update_last_sent(self, scheduled_id, sent_time_utc):
@@ -360,47 +389,45 @@ class SessionStorage:
             )
             conn.commit()
             conn.close()
-            logger.info(f"Atualizado last_sent para mensagem ID {scheduled_id}")
             return True
         except Exception as e:
             logger.error(f"Erro ao atualizar last_sent para ID {scheduled_id}: {e}")
             return False
 
     def delete_scheduled_messages_by_redirection_id(self, phone_number, redirection_id):
-        """Desativa todos os agendamentos vinculados a um ID de redirecionamento específico."""
+        """Remove permanentemente agendamentos de um sistema."""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE scheduled_messages SET active = FALSE WHERE phone_number = %s AND %s = ANY(redirection_ids)",
+                "DELETE FROM scheduled_messages WHERE phone_number = %s AND %s = ANY(redirection_ids)",
                 (phone_number, redirection_id)
             )
             affected = cursor.rowcount
             conn.commit()
             conn.close()
-            logger.info(f"Desativados {affected} agendamentos vinculados ao sistema {redirection_id} de {phone_number}")
+            logger.info(f"Excluídos {affected} agendamentos vinculados ao sistema {redirection_id}")
             return True
         except Exception as e:
-            logger.error(f"Erro ao deletar agendamentos por sistema: {e}")
+            logger.error(f"Erro ao excluir agendamentos por sistema: {e}")
             return False
 
     def delete_scheduled_messages_bulk(self, ids_list):
-        """Desativa múltiplos agendamentos de uma vez baseados em uma lista de IDs."""
+        """Remove permanentemente múltiplos agendamentos."""
         try:
             if not ids_list: return True
             ids_list = [int(i) for i in ids_list]
-            
             conn = self.get_connection()
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE scheduled_messages SET active = FALSE WHERE id = ANY(%s)",
+                "DELETE FROM scheduled_messages WHERE id = ANY(%s)",
                 (ids_list,)
             )
             affected = cursor.rowcount
             conn.commit()
             conn.close()
-            logger.info(f"Desativados {affected} agendamentos em massa: {ids_list}")
+            logger.info(f"Excluídos {affected} agendamentos em massa")
             return True
         except Exception as e:
-            logger.error(f"Erro ao deletar agendamentos em massa: {e}")
+            logger.error(f"Erro ao excluir agendamentos em massa: {e}")
             return False
