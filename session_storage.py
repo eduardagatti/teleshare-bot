@@ -309,6 +309,32 @@ class SessionStorage:
         except Exception as e:
             logger.error(f"Erro ao atualizar mensagem agendada ID {scheduled_id}: {e}")
             return False
+        
+    def update_scheduled_message_schedule(self, scheduled_id, schedule_type, schedule_time=None, daily_time=None):
+        """Atualiza apenas o horário e tipo de um agendamento."""
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            
+            daily_time_minutes = None
+            if schedule_type == 'daily' and daily_time:
+                daily_time_minutes = daily_time.hour * 60 + daily_time.minute
+            
+            cursor.execute(
+                """
+                UPDATE scheduled_messages 
+                SET schedule_type = %s, schedule_time = %s, daily_time = %s 
+                WHERE id = %s
+                """,
+                (schedule_type, schedule_time, daily_time_minutes, scheduled_id)
+            )
+            conn.commit()
+            conn.close()
+            logger.info(f"Horário do agendamento ID {scheduled_id} atualizado.")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao atualizar horário do agendamento ID {scheduled_id}: {e}")
+            return False
 
     def delete_scheduled_message(self, scheduled_id):
         try:
