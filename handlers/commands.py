@@ -317,14 +317,18 @@ async def setup_command_handlers(client, storage, teleshare):
                 return
 
             btns = []
-            # NOVO: Botão para excluir todas deste sistema
-            btns.append([Button.inline("🗑️ Apagar Todas Deste Sistema", f"del_group_conf:{target_rid}".encode())])
-
+            
+            # 1. Lista as mensagens
             for msg in msgs_in_group:
                 label = f"🆔 {msg['id']} | {msg['schedule_type'].upper()}"
                 btns.append([Button.inline(label, f"manage_sched:{msg['id']}".encode())])
             
+            # 2. Botão de Apagar Tudo (Agora no final)
+            btns.append([Button.inline("🗑️ Apagar Todas Deste Sistema", f"del_group_conf:{target_rid}".encode())])
+            
+            # 3. Botão Voltar
             btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
+            
             await event.edit(f"📂 **Agendamentos de: `{target_rid}`**", buttons=btns)
 
         # --- NOVO: CONFIRMAÇÃO DE EXCLUSÃO DE GRUPO ---
