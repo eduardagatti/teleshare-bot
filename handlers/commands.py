@@ -102,13 +102,19 @@ def get_unique_links(msg_data):
             if ent.get('url'): found_links.add(ent['url'])
             
     # 2. Links no Texto Cru (Regex)
-    # Regex simples para capturar URLs http/https
     url_pattern = r'(https?://[^\s]+)'
     raw_links = re.findall(url_pattern, text)
     for link in raw_links:
         found_links.add(link)
         
     return sorted(list(found_links))
+
+# --- DETECTOR DE LINKS TELEGRAM ---
+def get_telegram_links(msg_data):
+    """Filtra apenas links que parecem ser do Telegram (t.me)."""
+    all_links = get_unique_links(msg_data)
+    tg_links = [l for l in all_links if "t.me/" in l or "telegram.me/" in l]
+    return tg_links
 
 # --- GERADORES DE INTERFACE (MENUS) ---
 
@@ -485,11 +491,16 @@ async def setup_command_handlers(client, storage, teleshare):
             full_text = target['message_data'].get('text', '')
             if not full_text: full_text = "(Apenas Mídia)"
             
+            # Mostra se há backups configurados
+            backups = target['message_data'].get('backups', {})
+            backup_status = f"\n🛡️ **Links Reserva:** {len(backups)} configurados" if backups else ""
+
             txt = (f"📅 **Agendamento ID {sid}**\n\n"
                    f"📊 **Status:** {status_str}\n"
                    f"🏷️ **Tipo:** {target['schedule_type'].capitalize()}\n"
                    f"⏰ **Horário:** {time_label}\n"
-                   f"🔗 **Sistemas:** `{', '.join(target['redirection_ids'])}`\n\n"
+                   f"🔗 **Sistemas:** `{', '.join(target['redirection_ids'])}`\n"
+                   f"{backup_status}\n"
                    f"📝 **Conteúdo (Visualização Crua):**\n`{full_text}`\n\n"
                    "💡 **Dica:** A visualização acima remove formatações. "
                    "Para copiar mantendo **negrito, itálico, links e emojis premium**, "
@@ -550,11 +561,15 @@ async def setup_command_handlers(client, storage, teleshare):
                 full_text = target['message_data'].get('text', '')
                 if not full_text: full_text = "(Apenas Mídia)"
                 
+                backups = target['message_data'].get('backups', {})
+                backup_status = f"\n🛡️ **Links Reserva:** {len(backups)} configurados" if backups else ""
+
                 txt = (f"📅 **Agendamento ID {sid}**\n\n"
                        f"📊 **Status:** {status_str}\n"
                        f"🏷️ **Tipo:** {target['schedule_type'].capitalize()}\n"
                        f"⏰ **Horário:** {time_label}\n"
-                       f"🔗 **Sistemas:** `{', '.join(target['redirection_ids'])}`\n\n"
+                       f"🔗 **Sistemas:** `{', '.join(target['redirection_ids'])}`\n"
+                       f"{backup_status}\n"
                        f"📝 **Conteúdo (Visualização Crua):**\n`{full_text}`\n\n"
                        "💡 **Dica:** A visualização acima remove formatações. "
                        "Para copiar mantendo **negrito, itálico, links e emojis premium**, "
@@ -585,7 +600,6 @@ async def setup_command_handlers(client, storage, teleshare):
                 [Button.inline("🖼️ Apenas Mídia", f"sched_edit_media:{sid}".encode())]
             ]
             
-            # Se houver links, mostra o botão "Editar Links" (plural)
             links = get_unique_links(target['message_data']) if target else []
             if links:
                 btns_menu.append([Button.inline(f"🔗 Editar Links ({len(links)})", f"sched_link_list:{sid}".encode())])
@@ -600,7 +614,6 @@ async def setup_command_handlers(client, storage, teleshare):
                 buttons=btns_menu
             )
 
-        # --- MENU DE SELEÇÃO DE LINK ---
         elif data.startswith("sched_link_list:"):
             sid = int(data.split(":")[1])
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
@@ -614,16 +627,13 @@ async def setup_command_handlers(client, storage, teleshare):
             btns = []
             
             for i, link in enumerate(links):
-                # Trunca o link se for muito longo para o botão
                 label = link if len(link) < 30 else link[:27] + "..."
-                # Passa o índice do link na lista para o próximo callback
                 btns.append([Button.inline(f"🔗 {label}", f"sched_sel_link:{sid}:{i}".encode())])
                 
             btns.append([Button.inline("🔙 Voltar", f"sched_edit_menu:{sid}".encode())])
             
             await event.edit("🔗 **Selecione qual link deseja alterar:**", buttons=btns)
 
-        # --- CALLBACK: LINK SELECIONADO ---
         elif data.startswith("sched_sel_link:"):
             parts = data.split(":")
             sid = int(parts[1])
@@ -1035,15 +1045,12 @@ async def setup_command_handlers(client, storage, teleshare):
             new_data = target["message_data"].copy()
             current_text = new_data.get('text', '')
             
-            # 1. Atualizar Entidades (Hyperlinks que apontam para old_link)
             if 'entities' in new_data:
                 for ent in new_data['entities']:
                     if ent.get('type') == 'MessageEntityTextUrl':
                         if ent.get('url') == old_link:
                             ent['url'] = new_url
             
-            # 2. Atualizar Links no Texto Cru (Apenas se o link estiver escrito explicitamente)
-            # Escapa o link antigo para usar no regex
             escaped_old_link = re.escape(old_link)
             new_text = re.sub(escaped_old_link, new_url, current_text)
             new_data['text'] = new_text
@@ -1117,16 +1124,42 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond("❌ Formato inválido.", buttons=get_back_button(b"menu_sched"))
             return
 
+        # --- PROCESSADOR DE CRIAÇÃO (AGORA COM WIZARD DE LINKS) ---
         if state["state"] == "waiting_schedule_message":
             if message.lower() == '/done':
+                # Verifica se há conteúdo
                 if not state["message_data"]["text"] and not state["message_data"]["media"]:
                     await event.respond("❌ Vazio.", buttons=get_main_menu())
-                else:
-                    sid = teleshare.session_storage.save_scheduled_message(state["phone"], state["redirection_ids"], state["message_data"], state["schedule_type"], state["schedule_time"], state["daily_time"])
-                    await event.respond(f"✅ **Agendado!** ID: `{sid}`", buttons=get_main_menu())
+                    del user_states[user_id]
+                    return
+
+                # --- LÓGICA DE DETECÇÃO DE LINKS ---
+                tg_links = get_telegram_links(state["message_data"])
+                if tg_links:
+                    state["detected_links_queue"] = tg_links
+                    state["backups_configured"] = {}
+                    
+                    # Inicia o Wizard
+                    first_link = tg_links[0]
+                    state["state"] = "waiting_backup_link"
+                    
+                    await event.respond(
+                        f"⚠️ **Detectei {len(tg_links)} link(s) do Telegram na mensagem!**\n\n"
+                        "Deseja configurar links reserva para eles? (Bala na Agulha)\n"
+                        "Se o link original cair, ele será substituído automaticamente pelo reserva.\n\n"
+                        f"🔗 **Link 1:** `{first_link}`\n"
+                        "Envie o **Link Reserva** para este, ou digite `/skip` para pular.",
+                        buttons=get_back_button(b"menu_sched")
+                    )
+                    return
+                
+                # Se não houver links, salva direto
+                sid = teleshare.session_storage.save_scheduled_message(state["phone"], state["redirection_ids"], state["message_data"], state["schedule_type"], state["schedule_time"], state["daily_time"])
+                await event.respond(f"✅ **Agendado!** ID: `{sid}`", buttons=get_main_menu())
                 del user_states[user_id]
                 return
 
+            # Processamento de Texto
             if event.message.text:
                 state["message_data"]["text"] = event.message.raw_text
                 if event.message.entities:
@@ -1140,6 +1173,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["message_data"]["entities"] = serialized_entities
                 await event.respond("✅ Texto salvo.")
 
+            # Processamento de Mídia
             if event.message.media:
                 userbot = state["teleshare"].clients.get(state["phone"])
                 m = await event.respond("⏳ Processando mídia...")
@@ -1174,6 +1208,53 @@ async def setup_command_handlers(client, storage, teleshare):
                 except Exception as e:
                     await m.edit(f"Erro: {e}")
             return
+
+        # --- ESTADO NOVO: WIZARD DE LINKS RESERVA ---
+        if state["state"] == "waiting_backup_link":
+            # Link atual sendo processado (o primeiro da fila)
+            current_link = state["detected_links_queue"][0]
+            
+            # Se o usuário enviou um link (e não skip)
+            if message.lower() != "/skip":
+                backup_link = message.strip()
+                # Validação básica
+                if "t.me/" not in backup_link and "telegram.me/" not in backup_link:
+                     await event.respond("⚠️ Isso não parece um link do Telegram válido. Envie novamente ou `/skip`.")
+                     return
+                
+                # Salva o par original -> backup
+                state["backups_configured"][current_link] = backup_link
+                await event.respond("✅ Backup salvo!")
+
+            # Remove o processado
+            state["detected_links_queue"].pop(0)
+            
+            # Se ainda tem links na fila, pergunta o próximo
+            if state["detected_links_queue"]:
+                next_link = state["detected_links_queue"][0]
+                await event.respond(
+                    f"🔗 **Próximo Link:** `{next_link}`\n"
+                    "Envie o reserva ou `/skip`.",
+                    buttons=get_back_button(b"menu_sched")
+                )
+                return
+            else:
+                # Acabaram os links, salva tudo no banco
+                state["message_data"]["backups"] = state["backups_configured"]
+                
+                sid = teleshare.session_storage.save_scheduled_message(
+                    state["phone"], 
+                    state["redirection_ids"], 
+                    state["message_data"], 
+                    state["schedule_type"], 
+                    state["schedule_time"], 
+                    state["daily_time"]
+                )
+                
+                count_bkp = len(state["backups_configured"])
+                await event.respond(f"✅ **Agendado com Sucesso!**\nID: `{sid}`\n🛡️ Backups configurados: {count_bkp}", buttons=get_main_menu())
+                del user_states[user_id]
+                return
 
         if state["state"] == "waiting_schedule_edit_media":
             if message.lower() == '/done':

@@ -13,7 +13,7 @@ from handlers.messages import setup_message_handlers
 from handlers.commands import setup_command_handlers
 from session_storage import SessionStorage
 from dateutil.tz import gettz
-# Importação das Entidades do Telethon
+# Importação das Entidades do Telethon e Funções de Checagem
 from telethon.tl.types import (
     MessageEntityBold, MessageEntityItalic, MessageEntityStrike, 
     MessageEntityUnderline, MessageEntityCode, MessageEntityPre, 
@@ -23,6 +23,7 @@ from telethon.tl.types import (
     InputPhoto, InputDocument,
     DocumentAttributeVideo, DocumentAttributeAudio
 )
+from telethon.tl.functions.messages import CheckChatInviteRequest
 
 logger = logging.getLogger(__name__)
 
@@ -218,6 +219,70 @@ class TeleShare:
         final_entities = [e for e in final_entities if e.length > 0]
         
         return final_text, final_entities
+    
+    # --- VERIFICAÇÃO DE LINKS (A "BALA NA AGULHA") ---
+    async def verify_and_swap_links(self, client, text, entities, backups_config):
+        """
+        Verifica se os links originais estão ativos. Se não, troca pelo backup.
+        Retorna (novo_texto, novas_entidades).
+        """
+        if not backups_config:
+            return text, entities
+
+        new_text = text
+        # Usamos deepcopy para não alterar a lista original se algo der errado no meio
+        import copy
+        new_entities = copy.deepcopy(entities) if entities else []
+        
+        for original_link, backup_link in backups_config.items():
+            is_active = True
+            
+            # Tenta verificar se o link está online
+            try:
+                if "t.me/+" in original_link or "joinchat" in original_link:
+                    # É link de convite privado
+                    # Tenta extrair o hash
+                    if '+' in original_link:
+                        hash_invite = original_link.split('+')[-1]
+                    else:
+                        hash_invite = original_link.split('joinchat/')[-1]
+                    
+                    try:
+                        await client(CheckChatInviteRequest(hash_invite))
+                    except (ValueError, Exception):
+                        # Se der erro (InviteHashExpired, InviteHashInvalid), o link caiu
+                        is_active = False
+                else:
+                    # É username público (ex: t.me/canal)
+                    # Extrai o username
+                    try:
+                        username = original_link.split('t.me/')[-1].split('/')[0]
+                        # Remove query params se houver (?start=...)
+                        username = username.split('?')[0]
+                        await client.get_entity(username)
+                    except (ValueError, Exception):
+                        # Se der erro (UsernameInvalid, etc), o link caiu
+                        is_active = False
+            except Exception as e:
+                logger.warning(f"Erro genérico ao verificar link {original_link}: {e}. Assumindo inativo por segurança.")
+                is_active = False
+
+            # Se caiu, faz a substituição (SWAP)
+            if not is_active:
+                logger.info(f"🚨 Link CAIU: {original_link}. Substituindo por: {backup_link}")
+                
+                # 1. Substitui no texto cru
+                if new_text:
+                    new_text = new_text.replace(original_link, backup_link)
+                
+                # 2. Substitui nos Hyperlinks (TextUrl)
+                if new_entities:
+                    for ent in new_entities:
+                        # Verifica se é um TextUrl e se o URL bate com o original
+                        if hasattr(ent, 'url') and ent.url == original_link:
+                            ent.url = backup_link
+        
+        return new_text, new_entities
 
     async def process_scheduled_messages(self):
         # Definir Fuso Horário de Rondônia manualmente (UTC-4) para garantir estabilidade
