@@ -21,7 +21,6 @@ user_states = {}
 def extract_video_metadata(file_path):
     """Extrai metadados reais do vídeo corrigindo a rotação para Telegram."""
     try:
-        # Comando para pegar dados em JSON
         cmd = [
             "ffprobe", "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=width,height,duration,tags:format=duration",
@@ -29,28 +28,17 @@ def extract_video_metadata(file_path):
         ]
         process = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         data = json.loads(process.stdout.decode('utf-8'))
-        
         stream = data['streams'][0]
         width = int(stream.get('width', 0))
         height = int(stream.get('height', 0))
-        
-        # Tenta pegar duração do stream ou do container
         duration = float(stream.get('duration') or data.get('format', {}).get('duration', 0))
-        
-        # CORREÇÃO CRÍTICA DE ROTAÇÃO (O que causa a linha vertical)
         tags = stream.get('tags', {})
         rotate = int(tags.get('rotate', 0))
         if rotate in [90, 270]:
-            width, height = height, width # Inverte se for vídeo em pé gravado de lado
-            
-        return DocumentAttributeVideo(
-            duration=int(duration),
-            w=width,
-            h=height,
-            supports_streaming=True # Resolve a tela preta
-        )
+            width, height = height, width
+        return DocumentAttributeVideo(duration=int(duration), w=width, h=height, supports_streaming=True)
     except Exception as e:
-        logging.error(f"Erro ao extrair metadados com ffmpeg: {e}")
+        logger.error(f"Erro ao extrair metadados com ffmpeg: {e}")
         return None
 
 # --- GERADORES DE INTERFACE (MENUS) ---
@@ -75,7 +63,11 @@ async def setup_command_handlers(client, storage, teleshare):
     # -------------------------------------------------------------------------
     @client.on(events.CallbackQuery)
     async def callback_handler(event):
-        data = event.data.decode('utf-8')
+        try:
+            data = event.data.decode('utf-8')
+        except:
+            return # Ignora dados inválidos
+            
         user_id = event.sender_id
         
         # Busca o telefone da sessão ativa do usuário
@@ -90,7 +82,6 @@ async def setup_command_handlers(client, storage, teleshare):
 
         # --- MENU PRINCIPAL E NAVEGAÇÃO ---
         if data == "menu_main":
-            # Limpa qualquer estado pendente ao voltar ao início
             user_states.pop(user_id, None)
             await event.edit("🤖 **Painel de Controle TeleShare**\n\nEscolha uma opção para começar:", buttons=get_main_menu())
 
@@ -752,24 +743,38 @@ async def setup_command_handlers(client, storage, teleshare):
             return
 
     # -------------------------------------------------------------------------
-    # 3. COMANDOS LEGADOS (ATALHOS)
+    # 3. COMANDOS DE TEXTO LEGADOS (Agora RESPONDEM com o menu)
     # -------------------------------------------------------------------------
+    
     @client.on(events.NewMessage(pattern='/start'))
     async def start_command(event):
-        await callback_handler(events.CallbackQuery(event.original_update, data=b"menu_main"))
+        user_states.pop(event.sender_id, None)
+        await event.respond("🤖 **Bem-vindo ao TeleShare**\nEscolha uma opção:", buttons=get_main_menu())
 
     @client.on(events.NewMessage(pattern='/help'))
     async def help_command(event):
         await event.respond(
             "**🤖 Ajuda TeleShare**\n\n"
-            "Todo o gerenciamento agora é feito via botões. Use `/start` para abrir o menu.\n\n"
-            "**Atalhos Rápidos:**\n"
-            "• `/connect`: Adicionar conta\n"
-            "• `/chats`: Listar IDs\n"
-            "• `/schedule_list`: Ver agendamentos\n"
-            "• `/backup`: Baixar backup",
-            buttons=[Button.inline("🏠 Abrir Menu", b"menu_main")]
+            "Todo o gerenciamento é feito via botões.\n"
+            "Use `/start` para abrir o menu.\n\n"
+            "**Dúvidas Comuns:**\n"
+            "• Para agendar, crie primeiro um repasse.\n"
+            "• Use os botões 'Voltar' para navegar.",
+            buttons=get_back_button(b"menu_main")
         )
+
+    @client.on(events.NewMessage(pattern='/connect'))
+    async def connect_command_text(event):
+        user_states[event.sender_id] = {"state": "waiting_phone", "teleshare": teleshare}
+        await event.respond("📱 **Conectar Nova Conta**\nEnvie o número (Ex: 5511999999999):", buttons=get_back_button(b"menu_main"))
+
+    @client.on(events.NewMessage(pattern='/schedule'))
+    async def schedule_command_text(event):
+        # Atalho para o menu de agendamento
+        await event.respond("📅 **Agendamentos**", buttons=[
+            [Button.inline("📋 Listar", b"sched_list"), Button.inline("➕ Novo", b"sched_add")],
+            [Button.inline("🔙 Voltar", b"menu_main")]
+        ])
 
     @client.on(events.NewMessage(pattern='/chats'))
     async def chats_command(event):
@@ -802,25 +807,28 @@ async def setup_command_handlers(client, storage, teleshare):
 
     @client.on(events.NewMessage(pattern='/config'))
     async def config_command(event):
-        # Redireciona para o menu de configurações
-        await callback_handler(events.CallbackQuery(event.original_update, data=b"menu_redir"))
+        # Atalho para o menu de repasses (onde ficam as configs)
+        await event.respond("⚙️ Para configurar, escolha um Repasse:", buttons=[Button.inline("📋 Ir para Repasses", b"redir_list"), Button.inline("🔙 Voltar", b"menu_main")])
 
     @client.on(events.NewMessage(pattern='/backup'))
     async def backup_command(event):
         if await teleshare.backup_all_data():
-            await event.respond("✅ Backup enviado para o log/admin.")
+            await event.respond("✅ Backup realizado e salvo com sucesso.")
         else:
             await event.respond("❌ Falha no backup.")
 
-    # Atalhos legados redirecionando para botões
-    @client.on(events.NewMessage(pattern='/connect'))
-    async def c_conn(event): await callback_handler(events.CallbackQuery(event.original_update, data=b"menu_connect"))
-
-    @client.on(events.NewMessage(pattern='/schedule'))
-    async def c_sched(event): await callback_handler(events.CallbackQuery(event.original_update, data=b"menu_sched"))
-
-    @client.on(events.NewMessage(pattern='/redirection'))
-    async def c_redir(event): await callback_handler(events.CallbackQuery(event.original_update, data=b"menu_redir"))
-
     @client.on(events.NewMessage(pattern='/schedule_list'))
-    async def c_slist(event): await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_list"))
+    async def schedule_list_text(event):
+        # Redireciona visualmente para o comando de listar
+        phone = None
+        for p, c in teleshare.clients.items():
+            if c.session.auth_key.key == client.session.auth_key.key: phone = p; break
+        
+        if not phone: return
+        scheduled = teleshare.session_storage.get_scheduled_messages(phone)
+        if not scheduled:
+            await event.respond("📭 Nenhum agendamento.", buttons=get_back_button(b"menu_main"))
+            return
+        
+        btns = [[Button.inline(f"🆔 {m['id']}", f"manage_sched:{m['id']}".encode())] for m in scheduled]
+        await event.respond("📅 **Agendamentos:**", buttons=btns)
