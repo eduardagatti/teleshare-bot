@@ -498,9 +498,9 @@ async def setup_command_handlers(client, storage, teleshare):
             user_states[user_id].update({"state": "waiting_sources_destinations", "redirection_id": message, "is_edit": False})
             await event.respond(
                 f"🆕 Criando Repasse: `{message}`\n\n"
-                "Agora envie as IDs de Fonte e Destino:\n"
+                "Agora envie as IDs de Fonte e Destino **(sem o sinal de menos)**:\n"
                 "`FONTE1,FONTE2 - DESTINO1,DESTINO2`\n\n"
-                "Exemplo: `-10012345 - -10098765`",
+                "Exemplo: `10012345 - 10098765`",
                 buttons=get_back_button(b"menu_redir")
             )
             return
