@@ -363,8 +363,31 @@ async def setup_command_handlers(client, storage, teleshare):
         elif data.startswith("sched_do_del:"):
             sid = int(data.split(":")[1])
             teleshare.session_storage.delete_scheduled_message(sid)
-            await event.answer("✅ Agendamento removido!")
-            await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_list"))
+            
+            # Feedback visual (Toast)
+            await event.answer("✅ Agendamento removido!", alert=False)
+            
+            # --- RECONSTRUÇÃO DA LISTA (REFRESH) ---
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone)
+            
+            if not scheduled:
+                await event.edit("📭 **Nenhum agendamento ativo.**", buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]])
+            else:
+                # Reagrupa as mensagens restantes por sistema
+                groups = {}
+                for msg in scheduled:
+                    for rid in msg['redirection_ids']:
+                        if rid not in groups: groups[rid] = []
+                        groups[rid].append(msg)
+                
+                btns = []
+                for rid, msgs in groups.items():
+                    btns.append([Button.inline(f"📂 {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
+                
+                btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
+                
+                # Edita a mensagem removendo a confirmação e mostrando a lista atualizada
+                await event.edit("🗑️ **Agendamento apagado.**\n\nSelecione um Sistema para continuar:", buttons=btns)
 
         elif data == "sched_add":
             if not phone: return
