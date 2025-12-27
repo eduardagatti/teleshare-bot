@@ -309,7 +309,8 @@ class SessionStorage:
         except Exception as e:
             logger.error(f"Erro ao atualizar mensagem agendada ID {scheduled_id}: {e}")
             return False
-        
+    
+    # --- NOVO MÉTODO ESSENCIAL ---
     def update_scheduled_message_schedule(self, scheduled_id, schedule_type, schedule_time=None, daily_time=None):
         """Atualiza apenas o horário e tipo de um agendamento."""
         try:
@@ -365,14 +366,11 @@ class SessionStorage:
             logger.error(f"Erro ao atualizar last_sent para ID {scheduled_id}: {e}")
             return False
 
-    # --- NOVOS MÉTODOS ---
-
     def delete_scheduled_messages_by_redirection_id(self, phone_number, redirection_id):
         """Desativa todos os agendamentos vinculados a um ID de redirecionamento específico."""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
-            # Verifica se o ID do repasse está dentro do array redirection_ids (PostgreSQL)
             cursor.execute(
                 "UPDATE scheduled_messages SET active = FALSE WHERE phone_number = %s AND %s = ANY(redirection_ids)",
                 (phone_number, redirection_id)
@@ -390,7 +388,6 @@ class SessionStorage:
         """Desativa múltiplos agendamentos de uma vez baseados em uma lista de IDs."""
         try:
             if not ids_list: return True
-            # Garante que são inteiros
             ids_list = [int(i) for i in ids_list]
             
             conn = self.get_connection()
