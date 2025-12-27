@@ -56,6 +56,30 @@ def get_back_button(target):
     """Retorna um botão de voltar padrão."""
     return [Button.inline("🔙 Voltar", target)]
 
+# --- FUNÇÃO AUXILIAR DE FORMATAÇÃO DE HORÁRIO ---
+def format_schedule_label(msg):
+    """Gera uma string amigável de horário (ex: 'Daily 18:00' ou 'Once 22/03 | 20:30')."""
+    try:
+        tz_local = gettz("America/Porto_Velho")
+        stype = msg['schedule_type'].capitalize()
+        
+        if msg['schedule_type'] == 'daily' and msg['daily_time']:
+            # daily_time já vem como objeto time do banco (convertido no session_storage)
+            t = msg['daily_time']
+            return f"{stype} {t.strftime('%H:%M')}"
+            
+        elif msg['schedule_type'] == 'once' and msg['schedule_time']:
+            # Converter UTC para horário local
+            dt = msg['schedule_time']
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            dt_local = dt.astimezone(tz_local)
+            return f"{stype} {dt_local.strftime('%d/%m/%y | %H:%M')}"
+            
+        return f"{stype} (Sem horário)"
+    except Exception as e:
+        return f"{msg['schedule_type']} (?)"
+
 async def setup_command_handlers(client, storage, teleshare):
 
     # -------------------------------------------------------------------------
@@ -336,7 +360,7 @@ async def setup_command_handlers(client, storage, teleshare):
             btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
             await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
 
-        # --- VISUALIZAR PASTA ---
+        # --- VISUALIZAR PASTA (LISTA) ---
         elif data.startswith("sched_group:"):
             target_rid = data.split(":")[1]
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
@@ -349,10 +373,11 @@ async def setup_command_handlers(client, storage, teleshare):
 
             btns = []
             
-            # 1. Lista as mensagens com ícone de status
+            # 1. Lista as mensagens com ícone, tipo e horário
             for msg in msgs_in_group:
                 icon = "🟢" if msg['active'] else "⏸️"
-                label = f"{icon} ID {msg['id']} | {msg['schedule_type'].upper()}"
+                time_label = format_schedule_label(msg)
+                label = f"{icon} {time_label}"
                 btns.append([Button.inline(label, f"manage_sched:{msg['id']}".encode())])
             
             # 2. Botões de Ação em Massa
@@ -423,6 +448,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
                 await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
 
+        # --- VISUALIZAR MENSAGEM (DETALHE) ---
         elif data.startswith("manage_sched:"):
             sid = int(data.split(":")[1])
             # Busca active_only=False para encontrar mesmo se estiver pausado
@@ -434,12 +460,18 @@ async def setup_command_handlers(client, storage, teleshare):
                 return
 
             status_str = "🟢 Ativo" if target['active'] else "⏸️ Pausado"
-            preview = target['message_data'].get('text', 'Mídia')[:50]
+            time_label = format_schedule_label(target)
+            
+            # Conteúdo completo
+            full_text = target['message_data'].get('text', '')
+            if not full_text: full_text = "(Apenas Mídia)"
+            
             txt = (f"📅 **Agendamento ID {sid}**\n\n"
                    f"**Status:** {status_str}\n"
-                   f"**Tipo:** {target['schedule_type']}\n"
-                   f"**Sistemas:** {', '.join(target['redirection_ids'])}\n"
-                   f"**Conteúdo:** `{preview}...`")
+                   f"**Tipo:** {target['schedule_type'].capitalize()}\n"
+                   f"**⏰ Horário:** {time_label}\n"
+                   f"**Sistemas:** {', '.join(target['redirection_ids'])}\n\n"
+                   f"**Conteúdo:**\n`{full_text}`")
 
             # Botão Toggle dinâmico
             toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
@@ -465,13 +497,16 @@ async def setup_command_handlers(client, storage, teleshare):
                 # ATUALIZAÇÃO MANUAL DA TELA (Refresh sem recursão)
                 target['active'] = new_state # Atualiza objeto localmente
                 status_str = "🟢 Ativo" if target['active'] else "⏸️ Pausado"
-                preview = target['message_data'].get('text', 'Mídia')[:50]
+                time_label = format_schedule_label(target)
+                full_text = target['message_data'].get('text', '')
+                if not full_text: full_text = "(Apenas Mídia)"
                 
                 txt = (f"📅 **Agendamento ID {sid}**\n\n"
                        f"**Status:** {status_str}\n"
-                       f"**Tipo:** {target['schedule_type']}\n"
-                       f"**Sistemas:** {', '.join(target['redirection_ids'])}\n"
-                       f"**Conteúdo:** `{preview}...`")
+                       f"**Tipo:** {target['schedule_type'].capitalize()}\n"
+                       f"**⏰ Horário:** {time_label}\n"
+                       f"**Sistemas:** {', '.join(target['redirection_ids'])}\n\n"
+                       f"**Conteúdo:**\n`{full_text}`")
 
                 toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
 
