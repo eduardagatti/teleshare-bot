@@ -529,7 +529,7 @@ async def setup_command_handlers(client, storage, teleshare):
                    f"📝 **Conteúdo (Visualização Crua):**\n`{full_text}`\n\n"
                    "💡 **Dica:** A visualização acima remove formatações. "
                    "Para copiar mantendo **negrito, itálico, links e emojis premium**, "
-                   "clique em **'📥 Resgatar Mensagem Original'** abaixo.")
+                   "clique em **'📥 Resgatar Mensagem Original'** abaixo para receber em suas **Mensagens Salvas**.")
 
             # Botão Toggle dinâmico
             toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
@@ -601,7 +601,7 @@ async def setup_command_handlers(client, storage, teleshare):
                        f"📝 **Conteúdo (Visualização Crua):**\n`{full_text}`\n\n"
                        "💡 **Dica:** A visualização acima remove formatações. "
                        "Para copiar mantendo **negrito, itálico, links e emojis premium**, "
-                       "clique em **'📥 Resgatar Mensagem Original'** abaixo.")
+                       "clique em **'📥 Resgatar Mensagem Original'** abaixo para receber em suas **Mensagens Salvas**.")
 
                 toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
 
