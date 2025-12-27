@@ -350,13 +350,35 @@ async def setup_command_handlers(client, storage, teleshare):
         # --- NOVO: EXECUÇÃO DE EXCLUSÃO DE GRUPO ---
         elif data.startswith("del_group_do:"):
             target_rid = data.split(":")[1]
-            # Usa o método existente no session_storage
+            
+            # 1. Executa a exclusão
             teleshare.session_storage.delete_scheduled_messages_by_redirection_id(phone, target_rid)
             
+            # 2. Feedback visual (Toast)
             await event.answer("✅ Mensagens do sistema removidas!", alert=False)
-            # Atualiza a lista principal
-            await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_list"))
-
+            
+            # 3. RECONSTRUÇÃO DA LISTA DE SISTEMAS (REFRESH MANUAL)
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone)
+            
+            if not scheduled:
+                await event.edit("📭 **Nenhum agendamento ativo.**", buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]])
+            else:
+                # Reagrupa as mensagens restantes por sistema
+                groups = {}
+                for msg in scheduled:
+                    for rid in msg['redirection_ids']:
+                        if rid not in groups: groups[rid] = []
+                        groups[rid].append(msg)
+                
+                btns = []
+                for rid, msgs in groups.items():
+                    btns.append([Button.inline(f"📂 {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
+                
+                btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
+                
+                # Edita a mensagem removendo a confirmação e voltando para a lista de pastas
+                await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
+                
         elif data.startswith("manage_sched:"):
             sid = int(data.split(":")[1])
             scheduled = teleshare.session_storage.get_scheduled_messages(phone)
