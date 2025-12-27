@@ -57,28 +57,37 @@ def get_back_button(target):
     return [Button.inline("🔙 Voltar", target)]
 
 # --- FUNÇÃO AUXILIAR DE FORMATAÇÃO DE HORÁRIO ---
-def format_schedule_label(msg):
-    """Gera uma string amigável de horário (ex: 'Daily 18:00' ou 'Once 22/03 | 20:30')."""
+def format_schedule_label(msg, for_detail=False):
+    """
+    Gera uma string de horário.
+    for_detail=True: Formato limpo para o menu de detalhes (sem repetir o tipo).
+    for_detail=False: Formato curto para botões da lista (com tipo).
+    """
     try:
         tz_local = gettz("America/Porto_Velho")
         stype = msg['schedule_type'].capitalize()
         
         if msg['schedule_type'] == 'daily' and msg['daily_time']:
-            # daily_time já vem como objeto time do banco (convertido no session_storage)
             t = msg['daily_time']
+            if for_detail:
+                return t.strftime('%H:%M') # Apenas hora
             return f"{stype} {t.strftime('%H:%M')}"
             
         elif msg['schedule_type'] == 'once' and msg['schedule_time']:
-            # Converter UTC para horário local
             dt = msg['schedule_time']
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             dt_local = dt.astimezone(tz_local)
+            
+            if for_detail:
+                # Formato completo solicitado para o menu
+                return dt_local.strftime('Data: %d/%m/%Y | Horário: %H:%M')
+            # Formato curto para botão
             return f"{stype} {dt_local.strftime('%d/%m/%y | %H:%M')}"
             
-        return f"{stype} (Sem horário)"
+        return "(Sem horário)" if for_detail else f"{stype} (Sem horário)"
     except Exception as e:
-        return f"{msg['schedule_type']} (?)"
+        return "?"
 
 async def setup_command_handlers(client, storage, teleshare):
 
@@ -460,18 +469,19 @@ async def setup_command_handlers(client, storage, teleshare):
                 return
 
             status_str = "🟢 Ativo" if target['active'] else "⏸️ Pausado"
-            time_label = format_schedule_label(target)
+            time_label = format_schedule_label(target, for_detail=True)
             
             # Conteúdo completo
             full_text = target['message_data'].get('text', '')
             if not full_text: full_text = "(Apenas Mídia)"
             
+            # --- EMOJIS ADICIONADOS AQUI ---
             txt = (f"📅 **Agendamento ID {sid}**\n\n"
-                   f"**Status:** {status_str}\n"
-                   f"**Tipo:** {target['schedule_type'].capitalize()}\n"
-                   f"**⏰ Horário:** {time_label}\n"
-                   f"**Sistemas:** {', '.join(target['redirection_ids'])}\n\n"
-                   f"**Conteúdo:**\n`{full_text}`")
+                   f"📊 **Status:** {status_str}\n"
+                   f"🏷️ **Tipo:** {target['schedule_type'].capitalize()}\n"
+                   f"⏰ **Horário:** {time_label}\n"
+                   f"🔗 **Sistemas:** `{', '.join(target['redirection_ids'])}`\n\n"
+                   f"📝 **Conteúdo:**\n`{full_text}`")
 
             # Botão Toggle dinâmico
             toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
@@ -497,16 +507,19 @@ async def setup_command_handlers(client, storage, teleshare):
                 # ATUALIZAÇÃO MANUAL DA TELA (Refresh sem recursão)
                 target['active'] = new_state # Atualiza objeto localmente
                 status_str = "🟢 Ativo" if target['active'] else "⏸️ Pausado"
-                time_label = format_schedule_label(target)
+                
+                time_label = format_schedule_label(target, for_detail=True)
+                
                 full_text = target['message_data'].get('text', '')
                 if not full_text: full_text = "(Apenas Mídia)"
                 
+                # --- EMOJIS ADICIONADOS AQUI ---
                 txt = (f"📅 **Agendamento ID {sid}**\n\n"
-                       f"**Status:** {status_str}\n"
-                       f"**Tipo:** {target['schedule_type'].capitalize()}\n"
-                       f"**⏰ Horário:** {time_label}\n"
-                       f"**Sistemas:** {', '.join(target['redirection_ids'])}\n\n"
-                       f"**Conteúdo:**\n`{full_text}`")
+                       f"📊 **Status:** {status_str}\n"
+                       f"🏷️ **Tipo:** {target['schedule_type'].capitalize()}\n"
+                       f"⏰ **Horário:** {time_label}\n"
+                       f"🔗 **Sistemas:** `{', '.join(target['redirection_ids'])}`\n\n"
+                       f"📝 **Conteúdo:**\n`{full_text}`")
 
                 toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
 
