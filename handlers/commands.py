@@ -4,7 +4,6 @@ import os
 import base64
 import subprocess
 import json
-from telethon.tl.types import DocumentAttributeVideo
 from telethon import events, Button
 from telethon.tl import functions, types
 from utils.filters import validate_phone_number
@@ -13,6 +12,16 @@ from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
 from datetime import datetime, time, timezone
 from dateutil.tz import gettz
 from dateutil.parser import parse
+
+# --- IMPORTAÇÃO DE ENTIDADES PARA FORMATAÇÃO ---
+from telethon.tl.types import (
+    DocumentAttributeVideo,
+    MessageEntityBold, MessageEntityItalic, MessageEntityStrike,
+    MessageEntityUnderline, MessageEntityCode, MessageEntityPre,
+    MessageEntityTextUrl, MessageEntityCustomEmoji, MessageEntityMention,
+    MessageEntityUrl, MessageEntityEmail, MessageEntityBotCommand,
+    MessageEntitySpoiler, InputDocument, InputPhoto
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +49,45 @@ def extract_video_metadata(file_path):
     except Exception as e:
         logger.error(f"Erro ao extrair metadados com ffmpeg: {e}")
         return None
+
+# --- RECONSTRUTOR DE ENTIDADES (JSON -> TELETHON) ---
+def deserialize_entities(entities_data):
+    """Converte a lista de dicionários do banco de volta para objetos Telethon."""
+    if not entities_data: return []
+    entities = []
+    for e in entities_data:
+        etype = e.get('type')
+        offset = e.get('offset')
+        length = e.get('length')
+        
+        if etype == 'MessageEntityBold':
+            entities.append(MessageEntityBold(offset, length))
+        elif etype == 'MessageEntityItalic':
+            entities.append(MessageEntityItalic(offset, length))
+        elif etype == 'MessageEntityStrike':
+            entities.append(MessageEntityStrike(offset, length))
+        elif etype == 'MessageEntityUnderline':
+            entities.append(MessageEntityUnderline(offset, length))
+        elif etype == 'MessageEntityCode':
+            entities.append(MessageEntityCode(offset, length))
+        elif etype == 'MessageEntityPre':
+            entities.append(MessageEntityPre(offset, length, language=e.get('language', '')))
+        elif etype == 'MessageEntityTextUrl':
+            entities.append(MessageEntityTextUrl(offset, length, url=e.get('url', '')))
+        elif etype == 'MessageEntityCustomEmoji':
+            # Importante para Emojis Premium
+            doc_id = int(e.get('document_id', 0))
+            entities.append(MessageEntityCustomEmoji(offset, length, document_id=doc_id))
+        elif etype == 'MessageEntitySpoiler':
+            entities.append(MessageEntitySpoiler(offset, length))
+        elif etype == 'MessageEntityMention':
+            entities.append(MessageEntityMention(offset, length))
+        elif etype == 'MessageEntityUrl':
+            entities.append(MessageEntityUrl(offset, length))
+        elif etype == 'MessageEntityEmail':
+            entities.append(MessageEntityEmail(offset, length))
+            
+    return entities
 
 # --- GERADORES DE INTERFACE (MENUS) ---
 
@@ -80,9 +128,7 @@ def format_schedule_label(msg, for_detail=False):
             dt_local = dt.astimezone(tz_local)
             
             if for_detail:
-                # Formato completo solicitado para o menu
-                return dt_local.strftime('Data: %d/%m/%Y | Horário: %H:%M')
-            # Formato curto para botão
+                return dt_local.strftime('%d/%m/%y | %H:%M')
             return f"{stype} {dt_local.strftime('%d/%m/%y | %H:%M')}"
             
         return "(Sem horário)" if for_detail else f"{stype} (Sem horário)"
@@ -475,24 +521,58 @@ async def setup_command_handlers(client, storage, teleshare):
             full_text = target['message_data'].get('text', '')
             if not full_text: full_text = "(Apenas Mídia)"
             
-            # --- EMOJIS ADICIONADOS AQUI ---
             txt = (f"📅 **Agendamento ID {sid}**\n\n"
                    f"📊 **Status:** {status_str}\n"
                    f"🏷️ **Tipo:** {target['schedule_type'].capitalize()}\n"
                    f"⏰ **Horário:** {time_label}\n"
                    f"🔗 **Sistemas:** `{', '.join(target['redirection_ids'])}`\n\n"
-                   f"📝 **Conteúdo:**\n`{full_text}`")
+                   f"📝 **Conteúdo (Visualização Crua):**\n`{full_text}`\n\n"
+                   "💡 **Dica:** A visualização acima remove formatações. "
+                   "Para copiar mantendo **negrito, itálico, links e emojis premium**, "
+                   "clique em **'📥 Resgatar Mensagem Original'** abaixo.")
 
             # Botão Toggle dinâmico
             toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
 
             btns = [
+                [Button.inline("📥 Resgatar Mensagem Original", f"preview_sched:{sid}".encode())],
                 [Button.inline(toggle_btn_text, f"toggle_sched:{sid}".encode())],
                 [Button.inline("📝 Editar (Menu)", f"sched_edit_menu:{sid}".encode())],
                 [Button.inline("🗑️ Remover (Permanente)", f"sched_del_conf:{sid}".encode())],
                 [Button.inline("🔙 Voltar", f"sched_group:{target['redirection_ids'][0]}".encode())]
             ]
             await event.edit(txt, buttons=btns)
+
+        # --- ENVIAR PREVIEW (RESGATAR ORIGINAL) ---
+        elif data.startswith("preview_sched:"):
+            sid = int(data.split(":")[1])
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
+            target = next((s for s in scheduled if s["id"] == sid), None)
+            
+            if not target:
+                await event.answer("Mensagem não encontrada.", alert=True)
+                return
+
+            try:
+                # Recupera o cliente do usuário (userbot)
+                userbot = teleshare.clients.get(phone)
+                if not userbot:
+                    await event.answer("Cliente desconectado.", alert=True)
+                    return
+
+                await event.answer("Enviando original para Mensagens Salvas...")
+                
+                # Reconstrói a mensagem
+                msg_data = target['message_data']
+                text = msg_data.get('text', '')
+                entities = deserialize_entities(msg_data.get('entities', []))
+                
+                # Envia!
+                await userbot.send_message('me', text, formatting_entities=entities, link_preview=False)
+                
+            except Exception as e:
+                logger.error(f"Erro ao enviar preview: {e}")
+                await event.answer(f"Erro ao enviar preview: {e}", alert=True)
 
         # --- TOGGLE INDIVIDUAL (CORRIGIDO REFRESH MANUAL) ---
         elif data.startswith("toggle_sched:"):
@@ -513,17 +593,20 @@ async def setup_command_handlers(client, storage, teleshare):
                 full_text = target['message_data'].get('text', '')
                 if not full_text: full_text = "(Apenas Mídia)"
                 
-                # --- EMOJIS ADICIONADOS AQUI ---
                 txt = (f"📅 **Agendamento ID {sid}**\n\n"
                        f"📊 **Status:** {status_str}\n"
                        f"🏷️ **Tipo:** {target['schedule_type'].capitalize()}\n"
                        f"⏰ **Horário:** {time_label}\n"
                        f"🔗 **Sistemas:** `{', '.join(target['redirection_ids'])}`\n\n"
-                       f"📝 **Conteúdo:**\n`{full_text}`")
+                       f"📝 **Conteúdo (Visualização Crua):**\n`{full_text}`\n\n"
+                       "💡 **Dica:** A visualização acima remove formatações. "
+                       "Para copiar mantendo **negrito, itálico, links e emojis premium**, "
+                       "clique em **'📥 Resgatar Mensagem Original'** abaixo.")
 
                 toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
 
                 btns = [
+                    [Button.inline("📥 Resgatar Mensagem Original", f"preview_sched:{sid}".encode())],
                     [Button.inline(toggle_btn_text, f"toggle_sched:{sid}".encode())],
                     [Button.inline("📝 Editar (Menu)", f"sched_edit_menu:{sid}".encode())],
                     [Button.inline("🗑️ Remover (Permanente)", f"sched_del_conf:{sid}".encode())],
