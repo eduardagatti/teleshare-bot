@@ -182,12 +182,29 @@ async def setup_command_handlers(client, storage, teleshare):
         elif data.startswith("del_redir_do:"):
             rid = data.split(":")[1]
             
-            # --- MODIFICAÇÃO: REMOVE AGENDAMENTOS ANTES DO SISTEMA ---
+            # 1. Remove agendamentos e o sistema
             teleshare.session_storage.delete_scheduled_messages_by_redirection_id(phone, rid)
-            
             storage.remove_redirection(phone, rid)
-            await event.answer("✅ Repasse e agendamentos vinculados removidos!")
-            await callback_handler(events.CallbackQuery(event.original_update, data=b"redir_list"))
+            
+            # 2. Envia um alerta rápido (Toast)
+            await event.answer("✅ Sistema removido com sucesso!", alert=False)
+            
+            # 3. ATUALIZA A TELA PARA A LISTA DE REPASSES (Refresh)
+            redirections = storage.get_redirections(phone)
+            
+            if not redirections:
+                # Se apagou o último, mostra tela de "Nenhum encontrado"
+                await event.edit("⚠️ **Nenhum repasse encontrado.**\nCrie um novo para começar.", 
+                               buttons=[[Button.inline("➕ Criar Agora", b"redir_add")], [Button.inline("🔙 Voltar", b"menu_redir")]])
+            else:
+                # Se ainda tem repasses, reconstrói a lista e edita a mensagem
+                btns = []
+                for r_id, config in redirections.items():
+                    status_icon = "🟢" if config.get("active", True) else "🔴"
+                    btns.append([Button.inline(f"{status_icon} {r_id}", f"manage_redir:{r_id}".encode())])
+                btns.append([Button.inline("🔙 Voltar", b"menu_redir")])
+                
+                await event.edit("📋 **Seus Sistemas de Repasse:**\nClique em um para gerenciar:", buttons=btns)
 
         elif data.startswith("edit_io:"):
             rid = data.split(":")[1]
