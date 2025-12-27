@@ -259,7 +259,6 @@ class SessionStorage:
             for row in results:
                 daily_time = row[6]
                 schedule_time = row[5]
-                # logger.debug removido para limpar logs, ou mantenha se preferir
                 converted_daily_time = None
                 if daily_time is not None and row[4] == 'daily':
                     try:
@@ -293,7 +292,6 @@ class SessionStorage:
             logger.error(f"Erro ao recuperar mensagens agendadas: {e}")
             return []
 
-    # --- NOVA FUNÇÃO ADICIONADA PARA O COMANDO /schedule_edit ---
     def update_scheduled_message_data(self, scheduled_id, new_message_data):
         """Atualiza apenas o conteúdo (texto/mídia) de um agendamento existente"""
         try:
@@ -311,7 +309,6 @@ class SessionStorage:
         except Exception as e:
             logger.error(f"Erro ao atualizar mensagem agendada ID {scheduled_id}: {e}")
             return False
-    # -------------------------------------------------------------
 
     def delete_scheduled_message(self, scheduled_id):
         try:
@@ -340,4 +337,47 @@ class SessionStorage:
             return True
         except Exception as e:
             logger.error(f"Erro ao atualizar last_sent para ID {scheduled_id}: {e}")
+            return False
+
+    # --- NOVOS MÉTODOS ---
+
+    def delete_scheduled_messages_by_redirection_id(self, phone_number, redirection_id):
+        """Desativa todos os agendamentos vinculados a um ID de redirecionamento específico."""
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            # Verifica se o ID do repasse está dentro do array redirection_ids (PostgreSQL)
+            cursor.execute(
+                "UPDATE scheduled_messages SET active = FALSE WHERE phone_number = %s AND %s = ANY(redirection_ids)",
+                (phone_number, redirection_id)
+            )
+            affected = cursor.rowcount
+            conn.commit()
+            conn.close()
+            logger.info(f"Desativados {affected} agendamentos vinculados ao sistema {redirection_id} de {phone_number}")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao deletar agendamentos por sistema: {e}")
+            return False
+
+    def delete_scheduled_messages_bulk(self, ids_list):
+        """Desativa múltiplos agendamentos de uma vez baseados em uma lista de IDs."""
+        try:
+            if not ids_list: return True
+            # Garante que são inteiros
+            ids_list = [int(i) for i in ids_list]
+            
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE scheduled_messages SET active = FALSE WHERE id = ANY(%s)",
+                (ids_list,)
+            )
+            affected = cursor.rowcount
+            conn.commit()
+            conn.close()
+            logger.info(f"Desativados {affected} agendamentos em massa: {ids_list}")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao deletar agendamentos em massa: {e}")
             return False
