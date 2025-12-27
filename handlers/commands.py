@@ -768,7 +768,6 @@ async def setup_command_handlers(client, storage, teleshare):
                             "offset": ent.offset,
                             "length": ent.length
                         }
-                        # Lógica crucial para Emojis Premium e Formatação
                         if hasattr(ent, "document_id"): 
                             ent_dict["document_id"] = ent.document_id
                         if hasattr(ent, "url"):
@@ -780,7 +779,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     
                     state["message_data"]["entities"] = serialized_entities
                 
-                await event.respond("✅ Texto salvo (com emojis premium). Envie mídias se houver ou `/done`.")
+                await event.respond("✅ Texto salvo. Envie mídias se houver ou `/done`.")
 
             # --- CAPTURA DE MÍDIA ---
             if event.message.media:
@@ -835,13 +834,17 @@ async def setup_command_handlers(client, storage, teleshare):
                         })
 
                     state["message_data"]["media"].append(media_ref)
-                    await m.edit("✅ Mídia adicionada à fila.")
+                    
+                    # --- MELHORIA: MENSAGEM MAIS INFORMATIVA COM CONTAGEM ---
+                    count = len(state["message_data"]["media"])
+                    await m.edit(f"✅ **Mídia {count} adicionada à fila!**\n\n📸 Envie mais fotos/vídeos para criar um álbum ou envie `/done` para finalizar.")
+                    
                     if os.path.exists(path): os.remove(path)
                 except Exception as e:
                     logger.error(f"Media Error: {e}")
                     await m.edit(f"❌ Erro ao salvar mídia: {e}")
             return
-
+        
         # --- EDIÇÃO DE AGENDAMENTO (Lógica de Entidades Corrigida) ---
         if state["state"] == "waiting_schedule_edit_media":
             if message.lower() == '/done':
