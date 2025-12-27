@@ -1,182 +1,383 @@
-import json
+# session_storage.py
 import os
+import json
 import logging
-from datetime import datetime
+import time as time_module
+import psycopg2
+from urllib.parse import urlparse
+from datetime import datetime, timezone, time
 
 logger = logging.getLogger(__name__)
 
-class Storage:
-    def __init__(self, redirections_file, users_file):
-        self.redirections_file = redirections_file
-        self.users_file = users_file
-        self.redirections = {}
-        self.users = {}
-        self.load_data()
-    
-    def load_data(self):
-        """Carrega dados salvos de arquivos JSON"""
-        try:
-            if os.path.exists(self.redirections_file) and os.path.getsize(self.redirections_file) > 0:
-                with open(self.redirections_file, 'r', encoding='utf-8') as f:
-                    self.redirections = json.load(f)
-            else:
-                # Arquivo não existe ou está vazio, inicializa com dicionário vazio
-                self.redirections = {}
-                # Salva um JSON válido vazio no arquivo
-                with open(self.redirections_file, 'w', encoding='utf-8') as f:
-                    json.dump({}, f)
-                
-            if os.path.exists(self.users_file) and os.path.getsize(self.users_file) > 0:
-                with open(self.users_file, 'r', encoding='utf-8') as f:
-                    self.users = json.load(f)
-            else:
-                # Arquivo não existe ou está vazio, inicializa com dicionário vazio
-                self.users = {}
-                # Salva um JSON válido vazio no arquivo
-                with open(self.users_file, 'w', encoding='utf-8') as f:
-                    json.dump({}, f)
-                
-            logger.info("Dados carregados com sucesso")
-        except Exception as e:
-            logger.error(f"Erro ao carregar dados: {e}")
-            # Inicializa com dicionários vazios mesmo em caso de erro
-            self.redirections = {}
-            self.users = {}
-    
-    def save_data(self):
-        """Salva dados em arquivos JSON"""
-        try:
-            with open(self.redirections_file, 'w', encoding='utf-8') as f:
-                json.dump(self.redirections, f, ensure_ascii=False, indent=4)
-            with open(self.users_file, 'w', encoding='utf-8') as f:
-                json.dump(self.users, f, ensure_ascii=False, indent=4)
-            logger.info("Dados salvos com sucesso")
-        except Exception as e:
-            logger.error(f"Erro ao salvar dados: {e}")
-    
-    def add_redirection(self, phone_number, redirection_id, source_ids, destination_ids):
-        """Adiciona nova configuração de redirecionamento"""
-        if phone_number not in self.redirections:
-            self.redirections[phone_number] = {}
-    
-        # Converter para strings para garantir consistência
-        source_ids = [str(id) for id in source_ids]
-        destination_ids = [str(id) for id in destination_ids]
-    
-        self.redirections[phone_number][redirection_id] = {
-            "sources": source_ids,
-            "destinations": destination_ids,
-            "filters": {
-                "text": False,
-                "photo": False,
-                "video": False,
-                "audio": False,
-                "document": False,
-                "sticker": False,
-                "animation": False,
-                "voice": False,
-                "forward": False,
-                "reply": False
-            },
-            "transformations": {},
-            "active": True,
-            "created_at": datetime.now().isoformat()
+class SessionStorage:
+    def __init__(self, db_url=None, backup_file="data/sessions_backup.json"):
+        self.backup_file = backup_file
+        self.db_url = db_url or os.environ.get('DATABASE_URL')
+        if self.db_url:
+            self.init_db()
+        else:
+            logger.error("DATABASE_URL não encontrada. Configure a variável de ambiente.")
+
+    def parse_db_url(self):
+        url = urlparse(self.db_url)
+        dbname = url.path[1:]
+        user = url.username
+        password = url.password
+        host = url.hostname
+        port = url.port or 5432
+        return {
+            'database': dbname,
+            'user': user,
+            'password': password,
+            'host': host,
+            'port': port
         }
-        self.save_data()
-    
-        # Solicitar backup imediato dos redirecionamentos
+
+    def get_connection(self):
+        db_params = self.parse_db_url()
+        return psycopg2.connect(
+            dbname=db_params['database'],
+            user=db_params['user'],
+            password=db_params['password'],
+            host=db_params['host'],
+            port=db_params['port'],
+            sslmode='require'
+        )
+
+    def init_db(self):
         try:
-            from session_storage import SessionStorage
-            ss = SessionStorage()
-            ss.backup_redirections(self.redirections)
-            logger.info(f"Backup de redirecionamentos criado após adicionar '{redirection_id}'")
+            max_retries = 5
+            for attempt in range(max_retries):
+                try:
+                    conn = self.get_connection()
+                    cursor = conn.cursor()
+                    cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS telethon_sessions (
+                        phone_number TEXT PRIMARY KEY,
+                        session_data TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    )
+                    ''')
+                    cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS redirections_backup (
+                        id SERIAL PRIMARY KEY,
+                        data JSONB NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    ''')
+                    # Tabela corrigida e limpa
+                    cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS scheduled_messages (
+                        id SERIAL PRIMARY KEY,
+                        phone_number TEXT NOT NULL,
+                        redirection_ids TEXT[] NOT NULL,
+                        message_data JSONB NOT NULL,
+                        schedule_type TEXT NOT NULL,
+                        schedule_time TIMESTAMP,
+                        daily_time INTEGER,
+                        last_sent TIMESTAMP,
+                        active BOOLEAN DEFAULT TRUE,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    ''')
+                    conn.commit()
+                    conn.close()
+                    logger.info("Banco de dados PostgreSQL inicializado")
+                    return True
+                except Exception as inner_e:
+                    logger.error(f"Tentativa {attempt+1}/{max_retries} falhou: {inner_e}")
+                    if attempt < max_retries - 1:
+                        time_module.sleep(2)
+            raise Exception(f"Falha após {max_retries} tentativas de conexão")
         except Exception as e:
-            logger.error(f"Erro ao criar backup após adicionar redirecionamento: {e}")
-    
-        return True
-    
-    def update_redirection_channels(self, phone_number, redirection_id, source_ids, destination_ids):
-        """Atualiza apenas as fontes e destinos de um redirecionamento existente, preservando configurações."""
-        if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:
-            # Converter para strings para garantir consistência
-            source_ids = [str(id) for id in source_ids]
-            destination_ids = [str(id) for id in destination_ids]
+            logger.error(f"Erro crítico ao inicializar banco de dados PostgreSQL: {e}")
+            return False
+
+    def save_session(self, phone_number, session_string):
+        try:
+            current_time = int(time_module.time())
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
+            if cursor.fetchone():
+                cursor.execute("UPDATE telethon_sessions SET session_data = %s, updated_at = %s WHERE phone_number = %s",
+                              (session_string, current_time, phone_number))
+            else:
+                cursor.execute("INSERT INTO telethon_sessions (phone_number, session_data, updated_at) VALUES (%s, %s, %s)",
+                              (phone_number, session_string, current_time))
+            conn.commit()
+            conn.close()
+            logger.info(f"Sessão salva com sucesso para {phone_number}")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao salvar sessão para {phone_number}: {e}")
+            return False
+
+    def get_session(self, phone_number):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT session_data FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
+            result = cursor.fetchone()
+            conn.close()
+            if result:
+                logger.info(f"Sessão recuperada para {phone_number}")
+                return result[0]
+            logger.warning(f"Sessão não encontrada para {phone_number}")
+            return None
+        except Exception as e:
+            logger.error(f"Erro ao recuperar sessão para {phone_number}: {e}")
+            return None
+
+    def delete_session(self, phone_number):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
+            conn.commit()
+            conn.close()
+            logger.info(f"Sessão removida para {phone_number}")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao remover sessão para {phone_number}: {e}")
+            return False
+
+    def create_backup(self):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT phone_number, session_data, updated_at FROM telethon_sessions")
+            sessions = cursor.fetchall()
+            conn.close()
+            count = len(sessions)
+            logger.info(f"Backup verificado com sucesso: {count} sessões no PostgreSQL")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao verificar backup: {e}")
+            return False
+
+    def backup_redirections(self, redirections):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            json_data = json.dumps(redirections, ensure_ascii=False)
+            cursor.execute("SELECT 1 FROM redirections_backup LIMIT 1")
+            if cursor.fetchone():
+                cursor.execute("UPDATE redirections_backup SET data = %s::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
+                              (json_data,))
+            else:
+                cursor.execute("INSERT INTO redirections_backup (id, data) VALUES (1, %s::jsonb)", (json_data,))
+            conn.commit()
+            conn.close()
+            logger.info("Backup de redirecionamentos criado com sucesso no PostgreSQL")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao criar backup de redirecionamentos: {e}")
+            return False
+
+    def restore_redirections(self):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT data FROM redirections_backup WHERE id = 1")
+            result = cursor.fetchone()
+            conn.close()
+            if result:
+                if isinstance(result[0], dict):
+                    redirections = result[0]
+                else:
+                    redirections = json.loads(result[0])
+                logger.info(f"Redirecionamentos restaurados do PostgreSQL: {list(redirections.keys())}")
+                return redirections
+            logger.info("Nenhum backup de redirecionamentos encontrado no PostgreSQL")
+            return None
+        except Exception as e:
+            logger.error(f"Erro ao restaurar redirecionamentos do PostgreSQL: {e}")
+            return None
+
+    def save_scheduled_message(self, phone_number, redirection_ids, message_data, schedule_type, schedule_time=None, daily_time=None):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            json_data = json.dumps(message_data, ensure_ascii=False)
+            daily_time_minutes = None
+            if schedule_type == 'daily' and daily_time:
+                if hasattr(daily_time, 'hour') and hasattr(daily_time, 'minute'):
+                    daily_time_minutes = daily_time.hour * 60 + daily_time.minute
+                    logger.debug(f"Convertendo daily_time {daily_time} para {daily_time_minutes} minutos")
+                else:
+                    logger.error(f"daily_time inválido para tipo 'daily': {daily_time}")
+                    return None
+            elif schedule_type == 'once':
+                if schedule_time:
+                    if schedule_time.tzinfo is None:
+                        logger.warning(f"schedule_time sem fuso horário para mensagem de {phone_number}. Deve ser UTC.")
+                        schedule_time = schedule_time.replace(tzinfo=timezone.utc)
+                    logger.debug(f"Salvando mensagem 'once' com schedule_time: {schedule_time} (UTC)")
+                else:
+                    logger.error(f"schedule_time não fornecido para mensagem 'once' de {phone_number}")
+                    return None
+            cursor.execute(
+                """
+                INSERT INTO scheduled_messages (phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (phone_number, redirection_ids, json_data, schedule_type, schedule_time, daily_time_minutes)
+            )
+            scheduled_id = cursor.fetchone()[0]
+            conn.commit()
+            conn.close()
+            logger.info(f"Mensagem agendada salva com ID {scheduled_id} para {phone_number}")
+            return scheduled_id
+        except Exception as e:
+            logger.error(f"Erro ao salvar mensagem agendada para {phone_number}: {e}")
+            return None
+
+    def get_scheduled_messages(self, phone_number=None):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            if phone_number:
+                cursor.execute(
+                    """
+                    SELECT id, phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time, active, last_sent
+                    FROM scheduled_messages WHERE phone_number = %s AND active = TRUE
+                    """,
+                    (phone_number,)
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT id, phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time, active, last_sent
+                    FROM scheduled_messages WHERE active = TRUE
+                    """
+                )
+            results = cursor.fetchall()
+            conn.close()
+            scheduled = []
+            for row in results:
+                daily_time = row[6]
+                schedule_time = row[5]
+                converted_daily_time = None
+                if daily_time is not None and row[4] == 'daily':
+                    try:
+                        if isinstance(daily_time, int):
+                            total_minutes = daily_time
+                            if 0 <= total_minutes <= 1439:
+                                hours = total_minutes // 60
+                                minutes = total_minutes % 60
+                                converted_daily_time = time(hour=hours, minute=minutes)
+                            else:
+                                logger.error(f"Valor inválido para daily_time: {daily_time}")
+                                continue
+                        else:
+                            continue
+                    except Exception as e:
+                        logger.error(f"Erro ao converter daily_time: {e}")
+                        continue
+                scheduled.append({
+                    "id": row[0],
+                    "phone_number": row[1],
+                    "redirection_ids": row[2],
+                    "message_data": row[3] if isinstance(row[3], dict) else json.loads(row[3]),
+                    "schedule_type": row[4],
+                    "schedule_time": schedule_time,
+                    "daily_time": converted_daily_time,
+                    "active": row[7],
+                    "last_sent": row[8]
+                })
+            return scheduled
+        except Exception as e:
+            logger.error(f"Erro ao recuperar mensagens agendadas: {e}")
+            return []
+
+    def update_scheduled_message_data(self, scheduled_id, new_message_data):
+        """Atualiza apenas o conteúdo (texto/mídia) de um agendamento existente"""
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            json_data = json.dumps(new_message_data, ensure_ascii=False)
+            cursor.execute(
+                "UPDATE scheduled_messages SET message_data = %s WHERE id = %s",
+                (json_data, scheduled_id)
+            )
+            conn.commit()
+            conn.close()
+            logger.info(f"Dados da mensagem agendada ID {scheduled_id} atualizados com sucesso.")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao atualizar mensagem agendada ID {scheduled_id}: {e}")
+            return False
+
+    def delete_scheduled_message(self, scheduled_id):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("UPDATE scheduled_messages SET active = FALSE WHERE id = %s", (scheduled_id,))
+            conn.commit()
+            conn.close()
+            logger.info(f"Mensagem agendada ID {scheduled_id} desativada")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao desativar mensagem agendada ID {scheduled_id}: {e}")
+            return False
+        
+    def update_last_sent(self, scheduled_id, sent_time_utc):
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE scheduled_messages SET last_sent = %s WHERE id = %s",
+                (sent_time_utc, scheduled_id)
+            )
+            conn.commit()
+            conn.close()
+            logger.info(f"Atualizado last_sent para mensagem ID {scheduled_id}")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao atualizar last_sent para ID {scheduled_id}: {e}")
+            return False
+
+    # --- NOVOS MÉTODOS ---
+
+    def delete_scheduled_messages_by_redirection_id(self, phone_number, redirection_id):
+        """Desativa todos os agendamentos vinculados a um ID de redirecionamento específico."""
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            # Verifica se o ID do repasse está dentro do array redirection_ids (PostgreSQL)
+            cursor.execute(
+                "UPDATE scheduled_messages SET active = FALSE WHERE phone_number = %s AND %s = ANY(redirection_ids)",
+                (phone_number, redirection_id)
+            )
+            affected = cursor.rowcount
+            conn.commit()
+            conn.close()
+            logger.info(f"Desativados {affected} agendamentos vinculados ao sistema {redirection_id} de {phone_number}")
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao deletar agendamentos por sistema: {e}")
+            return False
+
+    def delete_scheduled_messages_bulk(self, ids_list):
+        """Desativa múltiplos agendamentos de uma vez baseados em uma lista de IDs."""
+        try:
+            if not ids_list: return True
+            # Garante que são inteiros
+            ids_list = [int(i) for i in ids_list]
             
-            # Atualiza apenas os campos necessários
-            self.redirections[phone_number][redirection_id]["sources"] = source_ids
-            self.redirections[phone_number][redirection_id]["destinations"] = destination_ids
-            
-            self.save_data()
-            
-            # Opcional: Solicitar backup imediato se necessário (igual ao add)
-            try:
-                from session_storage import SessionStorage
-                ss = SessionStorage()
-                ss.backup_redirections(self.redirections)
-            except Exception:
-                pass # Ignora erro de backup no edit para não travar
-                
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE scheduled_messages SET active = FALSE WHERE id = ANY(%s)",
+                (ids_list,)
+            )
+            affected = cursor.rowcount
+            conn.commit()
+            conn.close()
+            logger.info(f"Desativados {affected} agendamentos em massa: {ids_list}")
             return True
-        return False
-    
-    def remove_redirection(self, phone_number, redirection_id):
-        """Remove uma configuração de redirecionamento"""
-        if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:
-            del self.redirections[phone_number][redirection_id]
-            self.save_data()
-            return True
-        return False
-    
-    def update_redirection_filters(self, phone_number, redirection_id, filters):
-        """Atualiza filtros de uma configuração de redirecionamento"""
-        if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:
-            self.redirections[phone_number][redirection_id]["filters"] = filters
-            self.save_data()
-            return True
-        return False
-    
-    def get_redirections(self, phone_number=None):
-        """Retorna todas as configurações de redirecionamento ou apenas de um número específico"""
-        if phone_number:
-            logger.info(f"Obtendo redirecionamentos para {phone_number}. Chaves disponíveis: {list(self.redirections.keys())}")
-            return self.redirections.get(phone_number, {})
-        logger.info(f"Obtendo todos os redirecionamentos. Chaves disponíveis: {list(self.redirections.keys())}")
-        return self.redirections
-    
-    def get_redirection(self, phone_number, redirection_id):
-        """Retorna uma configuração específica de redirecionamento"""
-        if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:
-            return self.redirections[phone_number][redirection_id]
-        return None
-    
-    def set_redirection_active(self, phone_number, redirection_id, active):
-        """Ativa ou desativa um redirecionamento"""
-        if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:
-            self.redirections[phone_number][redirection_id]["active"] = active
-            self.save_data()
-            return True
-        return False
-    
-    def update_redirection_transformations(self, phone_number, redirection_id, transformations):
-        """Atualiza transformações de um redirecionamento"""
-        if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:
-            self.redirections[phone_number][redirection_id]["transformations"] = transformations
-            self.save_data()
-            return True
-        return False
-    
-    def add_whitelist(self, phone_number, redirection_id, words):
-        """Adiciona palavras à whitelist"""
-        if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:
-            self.redirections[phone_number][redirection_id]["whitelist"] = words
-            self.save_data()
-            return True
-        return False
-    
-    def add_blacklist(self, phone_number, redirection_id, words):
-        """Adiciona palavras à blacklist"""
-        if phone_number in self.redirections and redirection_id in self.redirections[phone_number]:
-            self.redirections[phone_number][redirection_id]["blacklist"] = words
-            self.save_data()
-            return True
-        return False
+        except Exception as e:
+            logger.error(f"Erro ao deletar agendamentos em massa: {e}")
+            return False

@@ -167,13 +167,26 @@ async def setup_command_handlers(client, storage, teleshare):
 
         elif data.startswith("del_redir_conf:"):
             rid = data.split(":")[1]
-            await event.edit(f"⚠️ **Tem certeza que deseja apagar o repasse `{rid}`?**\nIsso não pode ser desfeito.", 
-                           buttons=[[Button.inline("🗑️ Sim, Apagar", f"del_redir_do:{rid}".encode())], [Button.inline("🔙 Cancelar", f"manage_redir:{rid}".encode())]])
+            
+            # --- MODIFICAÇÃO: AVISO DE AGENDAMENTOS VINCULADOS ---
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone)
+            count_linked = sum(1 for m in scheduled if rid in m['redirection_ids'])
+            
+            warning_extra = ""
+            if count_linked > 0:
+                warning_extra = f"\n\n⚠️ **ATENÇÃO:** Existem **{count_linked}** mensagens agendadas para este sistema. Ao continuar, elas serão **AUTOMATICAMENTE EXCLUÍDAS**!"
+
+            await event.edit(f"⚠️ **Tem certeza que deseja apagar o repasse `{rid}`?**\nIsso não pode ser desfeito.{warning_extra}", 
+                           buttons=[[Button.inline("🗑️ Sim, Apagar Tudo", f"del_redir_do:{rid}".encode())], [Button.inline("🔙 Cancelar", f"manage_redir:{rid}".encode())]])
 
         elif data.startswith("del_redir_do:"):
             rid = data.split(":")[1]
+            
+            # --- MODIFICAÇÃO: REMOVE AGENDAMENTOS ANTES DO SISTEMA ---
+            teleshare.session_storage.delete_scheduled_messages_by_redirection_id(phone, rid)
+            
             storage.remove_redirection(phone, rid)
-            await event.answer("✅ Repasse removido com sucesso!")
+            await event.answer("✅ Repasse e agendamentos vinculados removidos!")
             await callback_handler(events.CallbackQuery(event.original_update, data=b"redir_list"))
 
         elif data.startswith("edit_io:"):
@@ -248,28 +261,59 @@ async def setup_command_handlers(client, storage, teleshare):
             await event.edit(f"🖼️ **Marca d'água ({rid})**\nAtual: `{wm}`\n\nEnvie o texto da marca d'água ou `/clear` para remover.", 
                            buttons=get_back_button(f"manage_redir:{rid}".encode()))
 
-        # --- GERENCIAMENTO DE AGENDAMENTOS ---
+        # --- GERENCIAMENTO DE AGENDAMENTOS (MODIFICADO) ---
         elif data == "menu_sched":
             await event.edit("📅 **Menu de Agendamentos**\n\nGerencie suas mensagens automáticas:", buttons=[
-                [Button.inline("📋 Listar Agendamentos", b"sched_list")],
+                [Button.inline("📂 Listar por Sistema", b"sched_list")],
                 [Button.inline("➕ Novo Agendamento", b"sched_add")],
+                [Button.inline("🗑️ Excluir Vários", b"sched_bulk_del")],
                 [Button.inline("🔙 Voltar ao Menu", b"menu_main")]
             ])
 
         elif data == "sched_list":
             if not phone: return
             scheduled = teleshare.session_storage.get_scheduled_messages(phone)
+            
             if not scheduled:
                 await event.edit("📭 **Nenhum agendamento ativo.**", buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]])
                 return
             
-            btns = []
+            # --- MODIFICAÇÃO: AGRUPAR POR SISTEMA ---
+            groups = {}
             for msg in scheduled:
+                # Mensagens podem pertencer a varios sistemas, listamos em todos
+                for rid in msg['redirection_ids']:
+                    if rid not in groups: groups[rid] = []
+                    groups[rid].append(msg)
+            
+            # Cria botões de "Pastas"
+            btns = []
+            for rid, msgs in groups.items():
+                btns.append([Button.inline(f"📂 {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
+            
+            btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
+            await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
+
+        # --- MODIFICAÇÃO: VISUALIZAR PASTA ---
+        elif data.startswith("sched_group:"):
+            target_rid = data.split(":")[1]
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone)
+            
+            # Filtra apenas mensagens desse sistema
+            msgs_in_group = [m for m in scheduled if target_rid in m['redirection_ids']]
+            
+            if not msgs_in_group:
+                await event.answer("Nenhum agendamento neste grupo.", alert=True)
+                await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_list"))
+                return
+
+            btns = []
+            for msg in msgs_in_group:
                 label = f"🆔 {msg['id']} | {msg['schedule_type'].upper()}"
                 btns.append([Button.inline(label, f"manage_sched:{msg['id']}".encode())])
-            btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
             
-            await event.edit("📅 **Seus Agendamentos:**\nClique para editar ou remover:", buttons=btns)
+            btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
+            await event.edit(f"📂 **Agendamentos de: `{target_rid}`**", buttons=btns)
 
         elif data.startswith("manage_sched:"):
             sid = int(data.split(":")[1])
@@ -327,6 +371,11 @@ async def setup_command_handlers(client, storage, teleshare):
             }
             await event.edit(f"📝 **Editando Agendamento {sid}**\n\nEnvie a **NOVA** mensagem (Texto, Foto, Vídeo) aqui.\nEnvie `/done` para salvar.", 
                            buttons=get_back_button(f"manage_sched:{sid}".encode()))
+        
+        # --- MODIFICAÇÃO: EXCLUSÃO EM MASSA (CALLBACK) ---
+        elif data == "sched_bulk_del":
+             user_states[user_id] = {"state": "waiting_bulk_del_sched", "phone": phone, "teleshare": teleshare}
+             await event.edit("🗑️ **Exclusão em Massa**\n\nEnvie os IDs dos agendamentos que deseja excluir, separados por vírgula.\nExemplo: `10, 15, 22`\n\nEnvie `/cancel` para cancelar.", buttons=get_back_button(b"menu_sched"))
 
         # --- OUTROS MENUS ---
         elif data == "menu_chats":
@@ -740,6 +789,32 @@ async def setup_command_handlers(client, storage, teleshare):
                     if os.path.exists(path): os.remove(path)
                 except Exception as e:
                     await m.edit(f"Erro: {e}")
+            return
+        
+        # --- MODIFICAÇÃO: PROCESSAR IDS PARA EXCLUSÃO EM MASSA ---
+        if state["state"] == "waiting_bulk_del_sched":
+            if message.lower() == '/cancel':
+                del user_states[user_id]
+                await event.respond("Cancelado.", buttons=get_main_menu())
+                return
+            
+            try:
+                # Processa os IDs (ex: "1, 2, 5")
+                ids_str = message.replace(' ', '').split(',')
+                # Garante que são números válidos
+                ids = [int(x) for x in ids_str if x.isdigit()]
+                
+                if not ids:
+                    await event.respond("❌ Nenhum ID válido identificado. Tente novamente ou /cancel.")
+                    return
+
+                # Chama a função de delete em massa
+                teleshare.session_storage.delete_scheduled_messages_bulk(ids)
+                
+                await event.respond(f"✅ **{len(ids)} agendamentos processados para exclusão!**", buttons=get_main_menu())
+                del user_states[user_id]
+            except Exception as e:
+                await event.respond(f"❌ Erro: {e}\nCertifique-se de enviar apenas números separados por vírgula.", buttons=get_back_button(b"menu_sched"))
             return
 
     # -------------------------------------------------------------------------
