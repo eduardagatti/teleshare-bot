@@ -161,9 +161,35 @@ async def setup_command_handlers(client, storage, teleshare):
         # Ações do Repasse
         elif data.startswith("toggle_redir:"):
             rid = data.split(":")[1]
+            # 1. Atualiza o status no banco de dados
             current = storage.get_redirection(phone, rid).get("active", True)
             storage.set_redirection_active(phone, rid, not current)
-            await callback_handler(events.CallbackQuery(event.original_update, data=f"manage_redir:{rid}".encode()))
+            
+            # 2. ATUALIZAÇÃO MANUAL DA TELA (Correção)
+            # Em vez de chamar callback_handler novamente, montamos o menu aqui mesmo:
+            config = storage.get_redirection(phone, rid)
+            if config:
+                status = "Ativo ✅" if config.get("active", True) else "Parado ⏸️"
+                src_count = len(config.get("sources", []))
+                dst_count = len(config.get("destinations", []))
+                
+                msg = (f"⚙️ **Gerenciando:** `{rid}`\n"
+                       f"📊 **Status:** {status}\n"
+                       f"🔌 **Fontes:** {src_count} | **Destinos:** {dst_count}\n\n"
+                       "Escolha uma configuração:")
+                
+                btns = [
+                    [Button.inline("🔌 Editar Fontes/Destinos", f"edit_io:{rid}".encode())],
+                    [Button.inline("⏯️ Ativar/Desativar", f"toggle_redir:{rid}".encode()), Button.inline("🗑️ Excluir", f"del_redir_conf:{rid}".encode())],
+                    [Button.inline("🎯 Filtros", f"conf_filters:{rid}".encode()), Button.inline("📝 Transformações", f"conf_trans:{rid}".encode())],
+                    [Button.inline("⚪ Whitelist", f"conf_white:{rid}".encode()), Button.inline("⚫ Blacklist", f"conf_black:{rid}".encode())],
+                    [Button.inline("🖼️ Marca d'água", f"conf_water:{rid}".encode())],
+                    [Button.inline("🔙 Voltar para Lista", b"redir_list")]
+                ]
+                # Usamos o evento original (que tem a conexão correta) para editar
+                await event.edit(msg, buttons=btns)
+            else:
+                await event.answer("Erro: Configuração não encontrada.", alert=True)
 
         elif data.startswith("del_redir_conf:"):
             rid = data.split(":")[1]
@@ -244,7 +270,29 @@ async def setup_command_handlers(client, storage, teleshare):
             filters = redir.get("filters", {}).copy()
             filters[ftype] = not filters.get(ftype, False)
             storage.update_redirection_filters(phone, rid, filters)
-            await callback_handler(events.CallbackQuery(event.original_update, data=f"conf_filters:{rid}".encode()))
+            
+            # --- CORREÇÃO AQUI (Refresh Manual da Tela de Filtros) ---
+            # Recarregamos as configurações atualizadas
+            redir = storage.get_redirection(phone, rid)
+            filters = redir.get("filters", {})
+            
+            types_map = {
+                "text": "Texto", "photo": "Fotos", "video": "Vídeos", "audio": "Áudios",
+                "document": "Docs", "sticker": "Stickers", "voice": "Voz", "forward": "Encam.", "reply": "Resp."
+            }
+            
+            btns = []
+            row = []
+            for i, (k, label) in enumerate(types_map.items()):
+                status = "🚫" if filters.get(k, False) else "✅"
+                row.append(Button.inline(f"{status} {label}", f"tog_filt:{rid}:{k}".encode()))
+                if len(row) == 2:
+                    btns.append(row)
+                    row = []
+            if row: btns.append(row)
+            btns.append([Button.inline("🔙 Voltar", f"manage_redir:{rid}".encode())])
+            
+            await event.edit(f"🎯 **Filtros de Mensagem: {rid}**\n\n✅ = Permitido (Passa)\n🚫 = Ignorado (Não passa)\n\nClique para alterar:", buttons=btns)
 
         # --- CONFIGURAÇÕES DE TEXTO (STATES) ---
         elif data.startswith("conf_trans:"):
