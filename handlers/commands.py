@@ -305,6 +305,7 @@ async def setup_command_handlers(client, storage, teleshare):
             btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
             await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
 
+        # --- VISUALIZAR PASTA (Com opção de apagar todas) ---
         elif data.startswith("sched_group:"):
             target_rid = data.split(":")[1]
             scheduled = teleshare.session_storage.get_scheduled_messages(phone)
@@ -316,12 +317,41 @@ async def setup_command_handlers(client, storage, teleshare):
                 return
 
             btns = []
+            # NOVO: Botão para excluir todas deste sistema
+            btns.append([Button.inline("🗑️ Apagar Todas Deste Sistema", f"del_group_conf:{target_rid}".encode())])
+
             for msg in msgs_in_group:
                 label = f"🆔 {msg['id']} | {msg['schedule_type'].upper()}"
                 btns.append([Button.inline(label, f"manage_sched:{msg['id']}".encode())])
             
             btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
             await event.edit(f"📂 **Agendamentos de: `{target_rid}`**", buttons=btns)
+
+        # --- NOVO: CONFIRMAÇÃO DE EXCLUSÃO DE GRUPO ---
+        elif data.startswith("del_group_conf:"):
+            target_rid = data.split(":")[1]
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone)
+            count = sum(1 for m in scheduled if target_rid in m['redirection_ids'])
+            
+            await event.edit(
+                f"⚠️ **ATENÇÃO!**\n\n"
+                f"Você está prestes a apagar **{count}** mensagens agendadas para o sistema `{target_rid}`.\n\n"
+                "Tem certeza que deseja continuar?",
+                buttons=[
+                    [Button.inline("🗑️ Sim, Apagar Tudo", f"del_group_do:{target_rid}".encode())],
+                    [Button.inline("🔙 Cancelar", f"sched_group:{target_rid}".encode())]
+                ]
+            )
+
+        # --- NOVO: EXECUÇÃO DE EXCLUSÃO DE GRUPO ---
+        elif data.startswith("del_group_do:"):
+            target_rid = data.split(":")[1]
+            # Usa o método existente no session_storage
+            teleshare.session_storage.delete_scheduled_messages_by_redirection_id(phone, target_rid)
+            
+            await event.answer("✅ Mensagens do sistema removidas!", alert=False)
+            # Atualiza a lista principal
+            await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_list"))
 
         elif data.startswith("manage_sched:"):
             sid = int(data.split(":")[1])
@@ -521,11 +551,10 @@ async def setup_command_handlers(client, storage, teleshare):
                 sources = [s.strip() for s in parts[0].split(',')]
                 destinations = [d.strip() for d in parts[1].split(',')]
                 
-                # --- LÓGICA ROBUSTA DE CORREÇÃO DE IDs (DO CÓDIGO ANTIGO) ---
+                # --- LÓGICA ROBUSTA DE CORREÇÃO DE IDs ---
                 c_sources = [f"-{s}" if not s.startswith('-') and s.isdigit() else s for s in sources]
                 c_dests = [f"-{d}" if not d.startswith('-') and d.isdigit() else d for d in destinations]
                 
-                # Validação extra para evitar "bugs estranhos"
                 for s in c_sources:
                     if not s.lstrip('-').isdigit(): raise ValueError(f"ID de fonte inválido: {s}")
                 for d in c_dests:
