@@ -396,15 +396,14 @@ async def setup_command_handlers(client, storage, teleshare):
                 ]
             )
 
-        # --- EXECUÇÃO DE EXCLUSÃO DE GRUPO (CORRIGIDO REFRESH) ---
+        # --- EXECUÇÃO DE EXCLUSÃO DE GRUPO ---
         elif data.startswith("del_group_do:"):
             target_rid = data.split(":")[1]
             teleshare.session_storage.delete_scheduled_messages_by_redirection_id(phone, target_rid)
             
             await event.answer("✅ Mensagens removidas!", alert=False)
             
-            # --- ATUALIZAÇÃO MANUAL DA TELA ---
-            # Em vez de chamar callback_handler, reconstruímos a lista aqui
+            # ATUALIZAÇÃO MANUAL DA TELA
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
             
             if not scheduled:
@@ -453,7 +452,7 @@ async def setup_command_handlers(client, storage, teleshare):
             ]
             await event.edit(txt, buttons=btns)
 
-        # --- TOGGLE INDIVIDUAL ---
+        # --- TOGGLE INDIVIDUAL (CORRIGIDO REFRESH MANUAL) ---
         elif data.startswith("toggle_sched:"):
             sid = int(data.split(":")[1])
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
@@ -462,9 +461,29 @@ async def setup_command_handlers(client, storage, teleshare):
             if target:
                 new_state = not target['active']
                 teleshare.session_storage.set_scheduled_message_active(sid, new_state)
+                
+                # ATUALIZAÇÃO MANUAL DA TELA (Refresh sem recursão)
+                target['active'] = new_state # Atualiza objeto localmente
+                status_str = "🟢 Ativo" if target['active'] else "⏸️ Pausado"
+                preview = target['message_data'].get('text', 'Mídia')[:50]
+                
+                txt = (f"📅 **Agendamento ID {sid}**\n\n"
+                       f"**Status:** {status_str}\n"
+                       f"**Tipo:** {target['schedule_type']}\n"
+                       f"**Sistemas:** {', '.join(target['redirection_ids'])}\n"
+                       f"**Conteúdo:** `{preview}...`")
+
+                toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
+
+                btns = [
+                    [Button.inline(toggle_btn_text, f"toggle_sched:{sid}".encode())],
+                    [Button.inline("📝 Editar (Menu)", f"sched_edit_menu:{sid}".encode())],
+                    [Button.inline("🗑️ Remover (Permanente)", f"sched_del_conf:{sid}".encode())],
+                    [Button.inline("🔙 Voltar", f"sched_group:{target['redirection_ids'][0]}".encode())]
+                ]
+                
                 await event.answer(f"Status alterado para: {'Ativo' if new_state else 'Pausado'}")
-                # Refresh no menu da mensagem
-                await callback_handler(events.CallbackQuery(event.original_update, data=f"manage_sched:{sid}".encode()))
+                await event.edit(txt, buttons=btns)
             else:
                 await event.answer("Erro ao encontrar mensagem.", alert=True)
 
@@ -523,14 +542,14 @@ async def setup_command_handlers(client, storage, teleshare):
             await event.edit(f"⚠️ **Excluir permanentemente o agendamento {sid}?**", 
                            buttons=[[Button.inline("🗑️ Sim, Excluir", f"sched_do_del:{sid}".encode())], [Button.inline("🔙 Cancelar", f"manage_sched:{sid}".encode())]])
 
-        # --- EXECUÇÃO DE EXCLUSÃO INDIVIDUAL (CORRIGIDO REFRESH) ---
+        # --- EXECUÇÃO DE EXCLUSÃO INDIVIDUAL ---
         elif data.startswith("sched_do_del:"):
             sid = int(data.split(":")[1])
             teleshare.session_storage.delete_scheduled_message(sid)
             
             await event.answer("✅ Agendamento excluído!", alert=False)
             
-            # --- ATUALIZAÇÃO MANUAL DA TELA ---
+            # ATUALIZAÇÃO MANUAL DA TELA
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
             
             if not scheduled:
