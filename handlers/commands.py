@@ -5,6 +5,7 @@ import base64
 import subprocess
 import json
 import re
+import copy
 from telethon import events, Button
 from telethon.tl import functions, types
 from utils.filters import validate_phone_number
@@ -166,6 +167,47 @@ def format_schedule_label(msg, for_detail=False):
     except Exception as e:
         return "?"
 
+# --- NOVA FUNÇÃO: Analisar links em massa ---
+def analyze_links_bulk(messages):
+    """Retorna um dict: {'link': count} com todos os links únicos encontrados."""
+    link_counts = {}
+    for msg in messages:
+        links = get_unique_links(msg['message_data'])
+        for link in links:
+            link_counts[link] = link_counts.get(link, 0) + 1
+    return link_counts
+
+# --- NOVA FUNÇÃO: Aplicar substituições ---
+def apply_replacements(message_data, replacements):
+    """Aplica o dicionário de substituições em texto, entidades e botões."""
+    if not replacements: return message_data
+    
+    new_data = copy.deepcopy(message_data) # Cria cópia para não alterar o original
+    
+    for old_link, new_link in replacements.items():
+        # 1. Substituir no Texto
+        if new_data.get('text'):
+            new_data['text'] = new_data['text'].replace(old_link, new_link)
+            # Tenta versão sem https também
+            simple_old = old_link.replace("https://", "").replace("http://", "")
+            if simple_old != old_link:
+                new_data['text'] = new_data['text'].replace(simple_old, new_link)
+
+        # 2. Substituir nas Entidades (Hyperlinks)
+        if 'entities' in new_data:
+            for ent in new_data['entities']:
+                if ent.get('type') == 'MessageEntityTextUrl':
+                    if ent.get('url') == old_link:
+                        ent['url'] = new_link
+        
+        # 3. Substituir nos Botões
+        if 'buttons' in new_data:
+            for btn in new_data['buttons']:
+                if btn.get('url') == old_link:
+                    btn['url'] = new_link
+                    
+    return new_data
+
 async def setup_command_handlers(client, storage, teleshare):
 
     # --- FUNÇÃO AUXILIAR PARA RENDERIZAR GRUPO (COM ORDENAÇÃO) ---
@@ -174,11 +216,6 @@ async def setup_command_handlers(client, storage, teleshare):
         scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
         msgs_in_group = [m for m in scheduled if target_rid in m['redirection_ids']]
         
-        if not msgs_in_group:
-            await event.edit("📭 **Este grupo não possui mais agendamentos.**", 
-                           buttons=[[Button.inline("🔙 Voltar", b"sched_list")]])
-            return
-
         # Carregar Preferências
         settings = teleshare.session_storage.get_bot_settings(phone)
         sort_mode = settings.get('sched_sort', 'time') # time, newest, oldest, id
@@ -212,6 +249,16 @@ async def setup_command_handlers(client, storage, teleshare):
         count_paused = sum(1 for m in msgs_in_group if not m['active'])
 
         btns = []
+        # --- BOTÃO NOVO DE IMPORTAÇÃO ---
+        btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
+        # --------------------------------
+
+        if not msgs_in_group:
+            # Se vazio, mostra só o botão de importar e voltar
+            btns.append([Button.inline("🔙 Voltar", b"sched_list")])
+            await event.edit(f"📭 **{target_rid} está vazio.**\nImporte mensagens de outro sistema para começar:", buttons=btns)
+            return
+
         for msg in msgs_in_group:
             icon = "🟢" if msg['active'] else "⏸️"
             
@@ -301,6 +348,227 @@ async def setup_command_handlers(client, storage, teleshare):
         if data == "menu_main":
             user_states.pop(user_id, None)
             await event.edit("🤖 **Painel de Controle TeleShare**\n\nEscolha uma opção para começar:", buttons=get_main_menu())
+
+        # --- IMPORTAÇÃO INTELIGENTE (NOVO BLOCO ATUALIZADO COM STATUS) ---
+        
+        elif data.startswith("sched_import_menu:"):
+            target_rid = data.split(":")[1]
+            redirs = storage.get_redirections(phone)
+            
+            # Filtra para não mostrar o próprio sistema
+            others = [r for r in redirs.keys() if r != target_rid]
+            
+            if not others:
+                await event.answer("Você precisa ter pelo menos mais um sistema criado para importar.", alert=True)
+                return
+
+            btns = []
+            for src in others:
+                # Botão: sched_imp_src:TARGET:SOURCE
+                btns.append([Button.inline(f"📥 De: {src}", f"sched_imp_src:{target_rid}:{src}".encode())])
+            btns.append([Button.inline("🔙 Cancelar", f"sched_group:{target_rid}".encode())])
+            
+            await event.edit(f"📥 **Importar para `{target_rid}`**\n\nSelecione de qual sistema você quer copiar as mensagens:", buttons=btns)
+
+        elif data.startswith("sched_imp_src:"):
+            parts = data.split(":")
+            target_rid = parts[1]
+            source_rid = parts[2]
+            
+            # Recupera mensagens da FONTE
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
+            msgs_to_copy = [m for m in scheduled if source_rid in m['redirection_ids']]
+            
+            if not msgs_to_copy:
+                await event.answer("O sistema de origem não tem mensagens agendadas.", alert=True)
+                return
+
+            # ETAPA 1: Perguntar Status (Ativo ou Pausado)
+            # Salvamos temporariamente o contexto da importação
+            user_states[user_id] = {
+                "temp_import_data": {
+                    "phone": phone,
+                    "target_rid": target_rid,
+                    "source_rid": source_rid,
+                    "msgs_to_copy": msgs_to_copy
+                }
+            }
+            
+            await event.edit(
+                f"⚙️ **Configuração de Importação**\n\n"
+                f"Origem: `{source_rid}`\n"
+                f"Destino: `{target_rid}`\n"
+                f"Quantidade: **{len(msgs_to_copy)} mensagens**\n\n"
+                "Como você quer que as novas mensagens sejam criadas?",
+                buttons=[
+                    [Button.inline("🟢 Ativas (Prontas)", b"sched_imp_st:1")],
+                    [Button.inline("⏸️ Pausadas (Para editar)", b"sched_imp_st:0")],
+                    [Button.inline("❌ Cancelar", f"sched_group:{target_rid}".encode())]
+                ]
+            )
+
+        elif data.startswith("sched_imp_st:"):
+            # ETAPA 2: Análise de Links
+            active_choice = (data.split(":")[1] == "1")
+            
+            state_data = user_states.get(user_id, {}).get("temp_import_data")
+            if not state_data:
+                await event.answer("Sessão expirada. Comece novamente.", alert=True)
+                return
+
+            # Análise inicial de Links
+            link_counts = analyze_links_bulk(state_data["msgs_to_copy"])
+            
+            # Prepara o estado completo para o Wizard
+            user_states[user_id] = {
+                "state": "import_wizard_processing",
+                "phone": state_data["phone"],
+                "target_rid": state_data["target_rid"],
+                "source_rid": state_data["source_rid"],
+                "msgs_to_copy": state_data["msgs_to_copy"],
+                "link_groups_queue": list(link_counts.items()), # Lista de tuplas (link, count)
+                "replacements": {}, # Dict {old: new}
+                "import_active_status": active_choice # Salva a escolha do usuário
+            }
+            
+            status_txt = "🟢 Ativas" if active_choice else "⏸️ Pausadas"
+            
+            txt = (f"🔗 **Análise de Links**\n\n"
+                   f"Status escolhido: **{status_txt}**\n"
+                   "Agora vamos verificar os links contidos nas mensagens.\n\n"
+                   "Deseja iniciar o assistente de substituição de links?")
+            
+            btns = [
+                [Button.inline("✅ Sim, analisar links", b"sched_imp_wiz_start")],
+                [Button.inline("⏩ Não, copiar direto", b"sched_imp_do")],
+                [Button.inline("❌ Cancelar Tudo", f"sched_group:{state_data['target_rid']}".encode())]
+            ]
+            await event.edit(txt, buttons=btns)
+
+        elif data == "sched_imp_wiz_start":
+            state = user_states.get(user_id)
+            if not state or not state.get("link_groups_queue"):
+                # Se não tiver links ou fila acabou, vai pro resumo final
+                await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_imp_summ"))
+                return
+            
+            # Pega o próximo da fila (sem remover ainda, removemos na decisão)
+            link, count = state["link_groups_queue"][0]
+            
+            await event.edit(
+                f"🔗 **Link Encontrado**\n\n"
+                f"`{link}`\n\n"
+                f"Presente em **{count}** mensagens.\n"
+                "Deseja substituí-lo nessas cópias?",
+                buttons=[
+                    [Button.inline("✏️ Sim, substituir", b"sched_imp_yes")],
+                    [Button.inline("⏩ Não / Pular", b"sched_imp_no")],
+                    [Button.inline("❌ Cancelar Tudo", f"sched_group:{state['target_rid']}".encode())]
+                ]
+            )
+
+        elif data == "sched_imp_yes":
+            state = user_states.get(user_id)
+            link, count = state["link_groups_queue"][0]
+            
+            state["state"] = "waiting_import_link_replacement"
+            state["current_link_edit"] = link
+            
+            await event.edit(
+                f"✏️ **Substituição de Link**\n\n"
+                f"Velho: `{link}`\n\n"
+                "Envie agora o **NOVO LINK** para usar no lugar dele.",
+                buttons=[[Button.inline("🔙 Voltar", b"sched_imp_wiz_start")]]
+            )
+
+        elif data == "sched_imp_no":
+            state = user_states.get(user_id)
+            # Remove o atual da fila e segue
+            state["link_groups_queue"].pop(0)
+            await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_imp_wiz_start"))
+
+        elif data == "sched_imp_summ":
+            state = user_states.get(user_id)
+            reps = state["replacements"]
+            count = len(state["msgs_to_copy"])
+            status = "🟢 Ativas" if state["import_active_status"] else "⏸️ Pausadas"
+            
+            rep_text = "Nenhuma substituição."
+            if reps:
+                rep_text = "\n".join([f"`{k}` ➔ `{v}`" for k, v in reps.items()])
+            
+            await event.edit(
+                f"📝 **Resumo da Importação**\n\n"
+                f"📦 **{count} Mensagens** serão copiadas.\n"
+                f"⚙️ Status Inicial: **{status}**\n"
+                f"🔄 **Substituições de Link:**\n{rep_text}\n\n"
+                "Confirmar operação?",
+                buttons=[
+                    [Button.inline("✅ Confirmar e Copiar", b"sched_imp_do")],
+                    [Button.inline("❌ Cancelar", f"sched_group:{state['target_rid']}".encode())]
+                ]
+            )
+
+        elif data == "sched_imp_do":
+            state = user_states.get(user_id)
+            if not state: 
+                await event.answer("Sessão expirada.", alert=True)
+                return
+            
+            msgs = state["msgs_to_copy"]
+            replacements = state.get("replacements", {})
+            phone = state["phone"]
+            target_rid = state["target_rid"]
+            active_status = state.get("import_active_status", False) # Padrão False se der erro
+            
+            await event.edit("⏳ Clonando e processando... Aguarde.")
+            
+            mapping = [] # Lista de tuplas (Old ID, New ID)
+            
+            try:
+                for msg in msgs:
+                    old_id = msg['id']
+                    
+                    # 1. Copia Dados
+                    new_data = copy.deepcopy(msg['message_data'])
+                    
+                    # 2. Aplica Substituições
+                    if replacements:
+                        new_data = apply_replacements(new_data, replacements)
+                    
+                    # 3. Salva como NOVO registro
+                    new_id = teleshare.session_storage.save_scheduled_message(
+                        phone, 
+                        [target_rid],  # Array com o novo destino
+                        new_data, 
+                        msg['schedule_type'], 
+                        msg['schedule_time'], 
+                        msg['daily_time']
+                    )
+                    
+                    if new_id:
+                        # 4. Atualiza o status conforme escolha
+                        teleshare.session_storage.set_scheduled_message_active(new_id, active_status)
+                        mapping.append(f"{old_id}➔{new_id}")
+            except Exception as e:
+                logger.error(f"Erro na importação: {e}")
+                await event.answer(f"Erro ao importar: {e}", alert=True)
+            
+            # Relatório Final
+            report = ", ".join(mapping)
+            if len(report) > 3000: report = report[:3000] + "..."
+            
+            await event.edit(
+                f"✅ **Importação Concluída!**\n\n"
+                f"Mensagens copiadas para `{target_rid}`:\n"
+                f"**Origem ➔ Novo ID**\n"
+                f"`{report}`",
+                buttons=[[Button.inline("🔙 Voltar para Pasta", f"sched_group:{target_rid}".encode())]]
+            )
+            
+            del user_states[user_id]
+
+        # -----------------------------------------------
 
         # --- MENU DE CONFIGURAÇÕES ---
         elif data == "menu_config":
@@ -1690,6 +1958,24 @@ async def setup_command_handlers(client, storage, teleshare):
                 del user_states[user_id]
             except Exception as e:
                 await event.respond(f"❌ Erro: {e}", buttons=get_back_button(b"menu_sched"))
+            return
+
+        # --- ESTADO DO WIZARD DE IMPORTAÇÃO (INPUT DE TEXTO) ---
+        if state["state"] == "waiting_import_link_replacement":
+            new_link = message.strip()
+            old_link = state["current_link_edit"]
+            
+            # Salva a substituição
+            state["replacements"][old_link] = new_link
+            
+            # Remove da fila
+            state["link_groups_queue"].pop(0)
+            
+            await event.respond(f"✅ Substituição salva: `{old_link}` -> `{new_link}`")
+            
+            # Chama o próximo passo (Wizard Loop)
+            # Como é uma mensagem de texto, enviamos um novo menu para continuar
+            await event.respond("Clique para continuar:", buttons=[[Button.inline("▶️ Próximo Link", b"sched_imp_wiz_start")]])
             return
 
     @client.on(events.NewMessage(pattern='/start'))
