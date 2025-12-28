@@ -199,11 +199,11 @@ async def setup_command_handlers(client, storage, teleshare):
         # Botões condicionais (Só aparecem se houver mix)
         if count_active > 0 and count_paused > 0:
             btns.append([
-                Button.inline("🗑️ Só Ativas", f"del_status_conf:{target_rid}:1".encode()),
-                Button.inline("🗑️ Só Pausadas", f"del_status_conf:{target_rid}:0".encode())
+                Button.inline("🗑️ Excluir Ativas", f"del_status_conf:{target_rid}:1".encode()),
+                Button.inline("🗑️ Excluir Pausadas", f"del_status_conf:{target_rid}:0".encode())
             ])
 
-        btns.append([Button.inline("🗑️ Excluir Todos", f"del_group_conf:{target_rid}".encode())])
+        btns.append([Button.inline("🗑️ Excluir Todas", f"del_group_conf:{target_rid}".encode())])
         btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
         
         await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
