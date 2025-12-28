@@ -461,6 +461,7 @@ async def setup_command_handlers(client, storage, teleshare):
             await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
 
         # --- VISUALIZAR PASTA (LISTA) ---
+
         elif data.startswith("sched_group:"):
             target_rid = data.split(":")[1]
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
@@ -470,6 +471,11 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.answer("Nenhum agendamento neste grupo.", alert=True)
                 await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_list"))
                 return
+
+            # --- NOVA LÓGICA DE CONTAGEM ---
+            count_active = sum(1 for m in msgs_in_group if m['active'])
+            count_paused = sum(1 for m in msgs_in_group if not m['active'])
+            # -------------------------------
 
             btns = []
             for msg in msgs_in_group:
@@ -482,10 +488,57 @@ async def setup_command_handlers(client, storage, teleshare):
                 Button.inline("✅ Ativar Todos", f"set_group_active:{target_rid}:1".encode()),
                 Button.inline("⛔ Pausar Todos", f"set_group_active:{target_rid}:0".encode())
             ])
+
+            # --- LÓGICA CONDICIONAL DOS BOTÕES DE EXCLUSÃO ---
+            # Só mostra os botões específicos se existirem AMBOS os tipos (Ativos e Pausados)
+            if count_active > 0 and count_paused > 0:
+                btns.append([
+                    Button.inline("🗑️ Só Ativas", f"del_status_conf:{target_rid}:1".encode()),
+                    Button.inline("🗑️ Só Pausadas", f"del_status_conf:{target_rid}:0".encode())
+                ])
+            # -------------------------------------------------
+
             btns.append([Button.inline("🗑️ Excluir Todos (Permanente)", f"del_group_conf:{target_rid}".encode())])
             btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
             
             await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
+
+        # --- AÇÃO EM MASSA, EXCLUSÃO POR STATUS ---
+        
+        elif data.startswith("del_status_conf:"):
+            parts = data.split(":")
+            target_rid = parts[1]
+            state_val = parts[2]
+            active = (state_val == "1")
+            status_str = "ATIVAS" if active else "PAUSADAS"
+            
+            # Conta quantas serão afetadas para avisar o usuário
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
+            count = sum(1 for m in scheduled if target_rid in m['redirection_ids'] and m['active'] == active)
+            
+            await event.edit(
+                f"⚠️ **ATENÇÃO!**\n\n"
+                f"Você deseja excluir permanentemente **APENAS as {count} mensagens {status_str}** de `{target_rid}`?\n"
+                "As outras mensagens serão mantidas.",
+                buttons=[
+                    [Button.inline(f"🗑️ Sim, Excluir {status_str}", f"del_status_do:{target_rid}:{state_val}".encode())],
+                    [Button.inline("🔙 Cancelar", f"sched_group:{target_rid}".encode())]
+                ]
+            )
+
+        elif data.startswith("del_status_do:"):
+            parts = data.split(":")
+            target_rid = parts[1]
+            state_val = parts[2]
+            active = (state_val == "1")
+            
+            affected = teleshare.session_storage.delete_scheduled_messages_by_redirection_and_status(phone, target_rid, active)
+            
+            await event.answer(f"✅ {affected} mensagens removidas!", alert=False)
+            # Recarrega a lista do grupo
+            await callback_handler(events.CallbackQuery(event.original_update, data=f"sched_group:{target_rid}".encode()))
+
+        # -----------------------------------------------
 
         # --- AÇÃO EM MASSA: ATIVAR/DESATIVAR GRUPO ---
         elif data.startswith("set_group_active:"):

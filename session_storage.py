@@ -433,3 +433,22 @@ class SessionStorage:
         except Exception as e:
             logger.error(f"Erro ao excluir agendamentos em massa: {e}")
             return False
+        
+    
+    def delete_scheduled_messages_by_redirection_and_status(self, phone_number, redirection_id, active):
+        """Remove agendamentos de um sistema filtrando por status (ativo/pausado)."""
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM scheduled_messages WHERE phone_number = %s AND %s = ANY(redirection_ids) AND active = %s",
+                (phone_number, redirection_id, active)
+            )
+            affected = cursor.rowcount
+            conn.commit()
+            conn.close()
+            logger.info(f"Excluídos {affected} agendamentos ({'ativos' if active else 'pausados'}) do sistema {redirection_id}")
+            return affected
+        except Exception as e:
+            logger.error(f"Erro ao excluir agendamentos por status: {e}")
+            return 0
