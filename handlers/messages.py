@@ -351,6 +351,13 @@ async def setup_message_handlers(client, storage, is_bot=False):
 
     @client.on(events.NewMessage)
     async def handle_new_message(event):
+        # 1. Ignora mensagens se for o próprio usuário falando com o Bot (evita loop/bug de repasse)
+        if event.out:
+            # Tenta identificar se o destinatário é um bot (heurística básica por enquanto)
+            # Para uma solução perfeita, precisaríamos saber o ID do Bot, mas vamos usar o estado.
+            if event.sender_id in user_states:
+                 return # Se o dono do userbot está configurando algo, não repasse as mensagens dele
+
         chat_id = str(event.chat_id)
         message = event.message
         grouped_id = getattr(message, 'grouped_id', None)
