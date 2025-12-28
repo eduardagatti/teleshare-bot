@@ -89,7 +89,7 @@ def deserialize_entities(entities_data):
             
     return entities
 
-# --- EXTRATOR DE LINKS ÚNICOS (CORRIGIDO PARA T.ME) ---
+# --- EXTRATOR DE LINKS ÚNICOS (CORRIGIDO E BLINDADO) ---
 def get_unique_links(msg_data):
     """Retorna uma lista de strings com todos os URLs únicos encontrados na mensagem."""
     found_links = set()
@@ -101,19 +101,18 @@ def get_unique_links(msg_data):
         if ent.get('type') == 'MessageEntityTextUrl':
             if ent.get('url'): found_links.add(ent['url'])
             
-    # 2. Links no Texto Cru (REGEX CORRIGIDO)
-    # Captura http(s)://... OU t.me/... OU telegram.me/...
-    # O group(0) do match pega a string inteira encontrada
-    url_pattern = r'(https?://[^\s]+)|((?:t|telegram)\.me/[^\s]+)'
+    # 2. Links no Texto Cru (REGEX INTELIGENTE)
+    # [a-zA-Z0-9_+\-] define os caracteres permitidos no Telegram, o que EXCLUI emojis automaticamente.
+    # Grupo 1: URLs genéricas (http/s)
+    # Grupo 2: Links Telegram sem protocolo
+    url_pattern = r'(https?://[a-zA-Z0-9\.\-\/_?=&%#]+)|((?:t|telegram)\.me/[a-zA-Z0-9_+\-]+(?:[?=&][a-zA-Z0-9_+\-%]+)?)'
     
-    # finditer é mais seguro para grupos
     for match in re.finditer(url_pattern, text):
-        link = match.group(0) # Pega o link inteiro encontrado
+        # Pega o grupo que deu match (1 ou 2)
+        link = match.group(0)
         
-        # Se for um link do telegram sem protocolo, adicionamos https para padronizar a CHAVE
-        # (mas o usuário vê o link original no texto depois)
+        # Normaliza links sem protocolo para terem https (apenas para a chave de backup)
         if link.startswith('t.me/') or link.startswith('telegram.me/'):
-            # Garante que não tem http na frente antes de adicionar
             if not link.startswith('http'):
                 link = 'https://' + link
         
@@ -745,6 +744,7 @@ async def setup_command_handlers(client, storage, teleshare):
             if not redirs:
                 await event.answer("Crie um repasse primeiro!", alert=True)
                 return
+            
             user_states[user_id] = {"state": "waiting_schedule_redirections", "phone": phone, "teleshare": teleshare}
             await event.edit(f"📅 **Novo Agendamento**\n\nSistemas disponíveis: `{', '.join(redirs.keys())}`\n\nEnvie os nomes dos sistemas que receberão a mensagem, separados por vírgula:", 
                            buttons=get_back_button(b"menu_sched"))
@@ -1110,6 +1110,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond("❌ Formato inválido. Use `daily 15:00` ou `once DD/MM/AAAA HH:MM`.")
             return
 
+        # --- AGENDAMENTOS (CRIAÇÃO) ---
         if state["state"] == "waiting_schedule_redirections":
             if message.lower() == '/done':
                 del user_states[user_id]
@@ -1146,7 +1147,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond("❌ Formato inválido.", buttons=get_back_button(b"menu_sched"))
             return
 
-        # --- PROCESSADOR DE CRIAÇÃO (COM WIZARD DE LINKS CORRIGIDO) ---
+        # --- PROCESSADOR DE CRIAÇÃO (AGORA COM WIZARD DE LINKS) ---
         if state["state"] == "waiting_schedule_message":
             if message.lower() == '/done':
                 # Verifica se há conteúdo
