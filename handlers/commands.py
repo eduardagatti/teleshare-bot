@@ -89,7 +89,7 @@ def deserialize_entities(entities_data):
             
     return entities
 
-# --- EXTRATOR DE LINKS ÚNICOS (CORRIGIDO E BLINDADO) ---
+# --- EXTRATOR DE LINKS ÚNICOS (CORRIGIDO E BLINDADO V2) ---
 def get_unique_links(msg_data):
     """Retorna uma lista de strings com todos os URLs únicos encontrados na mensagem."""
     found_links = set()
@@ -101,17 +101,27 @@ def get_unique_links(msg_data):
         if ent.get('type') == 'MessageEntityTextUrl':
             if ent.get('url'): found_links.add(ent['url'])
             
-    # 2. Links no Texto Cru (REGEX INTELIGENTE)
-    # [a-zA-Z0-9_+\-] define os caracteres permitidos no Telegram, o que EXCLUI emojis automaticamente.
+    # 2. Links no Texto Cru (REGEX INTELIGENTE V2)
+    # A regex agora para explicitamente antes de caracteres que não são URL-safe
+    # como emojis ou espaços
     # Grupo 1: URLs genéricas (http/s)
     # Grupo 2: Links Telegram sem protocolo
-    url_pattern = r'(https?://[a-zA-Z0-9\.\-\/_?=&%#]+)|((?:t|telegram)\.me/[a-zA-Z0-9_+\-]+(?:[?=&][a-zA-Z0-9_+\-%]+)?)'
+    
+    # Regex explicada:
+    # (?: ... ) = grupo não capturante
+    # [a-zA-Z0-9\-\._~:/?#\[\]@!$&'()*+,;=%] = caracteres permitidos em URI (RFC 3986)
+    
+    url_pattern = r'(https?://[a-zA-Z0-9\-\._~:/?#\[\]@!$&\'()*+,;=%]+)|((?:t|telegram)\.me/[a-zA-Z0-9_+\-]+(?:[?=&][a-zA-Z0-9_+\-%]+)?)'
     
     for match in re.finditer(url_pattern, text):
         # Pega o grupo que deu match (1 ou 2)
         link = match.group(0)
         
-        # Normaliza links sem protocolo para terem https (apenas para a chave de backup)
+        # Limpeza final de pontuação que pode ter sido capturada por engano no final
+        while link and link[-1] in {'.', ',', ')', ']', '!', '?'}:
+            link = link[:-1]
+
+        # Normaliza links sem protocolo para terem https
         if link.startswith('t.me/') or link.startswith('telegram.me/'):
             if not link.startswith('http'):
                 link = 'https://' + link
@@ -218,11 +228,13 @@ async def setup_command_handlers(client, storage, teleshare):
                                buttons=[[Button.inline("➕ Criar Agora", b"redir_add")], [Button.inline("🔙 Voltar", b"menu_redir")]])
                 return
             
+            # Cria um botão para cada repasse
             btns = []
             for rid, config in redirections.items():
                 status_icon = "🟢" if config.get("active", True) else "🔴"
                 btns.append([Button.inline(f"{status_icon} {rid}", f"manage_redir:{rid}".encode())])
             btns.append([Button.inline("🔙 Voltar", b"menu_redir")])
+            
             await event.edit("📋 **Seus Sistemas de Repasse:**\nClique em um para gerenciar:", buttons=btns)
 
         elif data == "redir_add":
@@ -260,11 +272,13 @@ async def setup_command_handlers(client, storage, teleshare):
             ]
             await event.edit(msg, buttons=btns)
 
+        # Ações do Repasse
         elif data.startswith("toggle_redir:"):
             rid = data.split(":")[1]
             current = storage.get_redirection(phone, rid).get("active", True)
             storage.set_redirection_active(phone, rid, not current)
             
+            # Refresh Manual
             config = storage.get_redirection(phone, rid)
             if config:
                 status = "Ativo ✅" if config.get("active", True) else "Parado ⏸️"
@@ -327,6 +341,7 @@ async def setup_command_handlers(client, storage, teleshare):
                    "Dica: Use `/chats` para ver os IDs.")
             await event.edit(msg, buttons=get_back_button(f"manage_redir:{rid}".encode()))
 
+        # --- FILTROS (TOGGLE) ---
         elif data.startswith("conf_filters:"):
             rid = data.split(":")[1]
             redir = storage.get_redirection(phone, rid)
@@ -335,6 +350,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 "text": "Texto", "photo": "Fotos", "video": "Vídeos", "audio": "Áudios",
                 "document": "Docs", "sticker": "Stickers", "voice": "Voz", "forward": "Encam.", "reply": "Resp."
             }
+            
             btns = []
             row = []
             for i, (k, label) in enumerate(types_map.items()):
@@ -345,6 +361,7 @@ async def setup_command_handlers(client, storage, teleshare):
                     row = []
             if row: btns.append(row)
             btns.append([Button.inline("🔙 Voltar", f"manage_redir:{rid}".encode())])
+            
             await event.edit(f"🎯 **Filtros de Mensagem: {rid}**\n\n✅ = Permitido (Passa)\n🚫 = Ignorado (Não passa)\n\nClique para alterar:", buttons=btns)
 
         elif data.startswith("tog_filt:"):
@@ -353,12 +370,14 @@ async def setup_command_handlers(client, storage, teleshare):
             filters = redir.get("filters", {}).copy()
             filters[ftype] = not filters.get(ftype, False)
             storage.update_redirection_filters(phone, rid, filters)
+            
             redir = storage.get_redirection(phone, rid)
             filters = redir.get("filters", {})
             types_map = {
                 "text": "Texto", "photo": "Fotos", "video": "Vídeos", "audio": "Áudios",
                 "document": "Docs", "sticker": "Stickers", "voice": "Voz", "forward": "Encam.", "reply": "Resp."
             }
+            
             btns = []
             row = []
             for i, (k, label) in enumerate(types_map.items()):
@@ -369,8 +388,10 @@ async def setup_command_handlers(client, storage, teleshare):
                     row = []
             if row: btns.append(row)
             btns.append([Button.inline("🔙 Voltar", f"manage_redir:{rid}".encode())])
+            
             await event.edit(f"🎯 **Filtros de Mensagem: {rid}**\n\n✅ = Permitido (Passa)\n🚫 = Ignorado (Não passa)\n\nClique para alterar:", buttons=btns)
 
+        # --- CONFIGURAÇÕES DE TEXTO (STATES) ---
         elif data.startswith("conf_trans:"):
             rid = data.split(":")[1]
             user_states[user_id] = {"state": "configuring_transforms", "redirection_id": rid, "phone": phone, "transformations": storage.get_redirection(phone, rid).get("transformations", {}).get("text", {})}
@@ -398,6 +419,7 @@ async def setup_command_handlers(client, storage, teleshare):
             await event.edit(f"🖼️ **Marca d'água ({rid})**\nAtual: `{wm}`\n\nEnvie o texto da marca d'água ou `/clear` para remover.", 
                            buttons=get_back_button(f"manage_redir:{rid}".encode()))
 
+        # --- GERENCIAMENTO DE AGENDAMENTOS ---
         elif data == "menu_sched":
             await event.edit("📅 **Menu de Agendamentos**\n\nGerencie suas mensagens automáticas:", buttons=[
                 [Button.inline("📂 Listar por Sistema", b"sched_list")],
@@ -408,55 +430,77 @@ async def setup_command_handlers(client, storage, teleshare):
 
         elif data == "sched_list":
             if not phone: return
+            # Carrega TODAS as mensagens (ativas e inativas)
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
+            
             if not scheduled:
                 await event.edit("📭 **Nenhum agendamento (ativo ou inativo).**", buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]])
                 return
+            
             groups = {}
             for msg in scheduled:
                 for rid in msg['redirection_ids']:
                     if rid not in groups: groups[rid] = []
                     groups[rid].append(msg)
+            
             btns = []
             for rid, msgs in groups.items():
                 btns.append([Button.inline(f"📂 {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
+            
             btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
             await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
 
+        # --- VISUALIZAR PASTA (LISTA) ---
         elif data.startswith("sched_group:"):
             target_rid = data.split(":")[1]
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
             msgs_in_group = [m for m in scheduled if target_rid in m['redirection_ids']]
+            
             if not msgs_in_group:
                 await event.answer("Nenhum agendamento neste grupo.", alert=True)
                 await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_list"))
                 return
+
             btns = []
+            
+            # 1. Lista as mensagens com ícone, tipo e horário
             for msg in msgs_in_group:
                 icon = "🟢" if msg['active'] else "⏸️"
                 time_label = format_schedule_label(msg)
                 label = f"{icon} {time_label}"
                 btns.append([Button.inline(label, f"manage_sched:{msg['id']}".encode())])
+            
+            # 2. Botões de Ação em Massa
             btns.append([
                 Button.inline("✅ Ativar Todos", f"set_group_active:{target_rid}:1".encode()),
                 Button.inline("⛔ Pausar Todos", f"set_group_active:{target_rid}:0".encode())
             ])
+
+            # 3. Botão de Apagar Tudo
             btns.append([Button.inline("🗑️ Excluir Todos (Permanente)", f"del_group_conf:{target_rid}".encode())])
+            
+            # 4. Botão Voltar
             btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
+            
             await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
 
+        # --- AÇÃO EM MASSA: ATIVAR/DESATIVAR GRUPO ---
         elif data.startswith("set_group_active:"):
             _, target_rid, state_val = data.split(":")
             active = (state_val == "1")
             count = teleshare.session_storage.set_scheduled_messages_active_by_redirection_id(phone, target_rid, active)
+            
             action_name = "ativadas" if active else "pausadas"
             await event.answer(f"✅ {count} mensagens {action_name}!", alert=False)
+            # Refresh no menu do grupo
             await callback_handler(events.CallbackQuery(event.original_update, data=f"sched_group:{target_rid}".encode()))
 
+        # --- CONFIRMAÇÃO DE EXCLUSÃO DE GRUPO ---
         elif data.startswith("del_group_conf:"):
             target_rid = data.split(":")[1]
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
             count = sum(1 for m in scheduled if target_rid in m['redirection_ids'])
+            
             await event.edit(
                 f"⚠️ **ATENÇÃO!**\n\n"
                 f"Você está prestes a **EXCLUIR PERMANENTEMENTE {count}** mensagens agendadas para `{target_rid}`.\n\n"
@@ -467,11 +511,16 @@ async def setup_command_handlers(client, storage, teleshare):
                 ]
             )
 
+        # --- EXECUÇÃO DE EXCLUSÃO DE GRUPO ---
         elif data.startswith("del_group_do:"):
             target_rid = data.split(":")[1]
             teleshare.session_storage.delete_scheduled_messages_by_redirection_id(phone, target_rid)
+            
             await event.answer("✅ Mensagens removidas!", alert=False)
+            
+            # ATUALIZAÇÃO MANUAL DA TELA
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
+            
             if not scheduled:
                 await event.edit("📭 **Nenhum agendamento (ativo ou inativo).**", 
                                buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]])
@@ -481,15 +530,18 @@ async def setup_command_handlers(client, storage, teleshare):
                     for rid in msg['redirection_ids']:
                         if rid not in groups: groups[rid] = []
                         groups[rid].append(msg)
+                
                 btns = []
                 for rid, msgs in groups.items():
                     btns.append([Button.inline(f"📂 {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
+                
                 btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
                 await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
 
         # --- VISUALIZAR MENSAGEM (DETALHE) ---
         elif data.startswith("manage_sched:"):
             sid = int(data.split(":")[1])
+            # Busca active_only=False para encontrar mesmo se estiver pausado
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
             target = next((s for s in scheduled if s["id"] == sid), None)
             if not target:
@@ -499,6 +551,8 @@ async def setup_command_handlers(client, storage, teleshare):
 
             status_str = "🟢 Ativo" if target['active'] else "⏸️ Pausado"
             time_label = format_schedule_label(target, for_detail=True)
+            
+            # Conteúdo completo
             full_text = target['message_data'].get('text', '')
             if not full_text: full_text = "(Apenas Mídia)"
             
@@ -516,6 +570,7 @@ async def setup_command_handlers(client, storage, teleshare):
                    "Para copiar mantendo **negrito, itálico, links e emojis premium**, "
                    "clique em **'📥 Resgatar Mensagem Original'** abaixo para receber em suas **Mensagens Salvas**.")
 
+            # Botão Toggle dinâmico
             toggle_btn_text = "⛔ Pausar" if target['active'] else "✅ Ativar"
 
             btns = [
@@ -538,6 +593,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 return
 
             try:
+                # Recupera o cliente do usuário (userbot)
                 userbot = teleshare.clients.get(phone)
                 if not userbot:
                     await event.answer("Cliente desconectado.", alert=True)
@@ -545,17 +601,19 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 await event.answer("Enviando original para Mensagens Salvas...")
                 
+                # Reconstrói a mensagem
                 msg_data = target['message_data']
                 text = msg_data.get('text', '')
                 entities = deserialize_entities(msg_data.get('entities', []))
                 
+                # Envia!
                 await userbot.send_message('me', text, formatting_entities=entities, link_preview=False)
                 
             except Exception as e:
                 logger.error(f"Erro ao enviar preview: {e}")
                 await event.answer(f"Erro ao enviar preview: {e}", alert=True)
 
-        # --- TOGGLE INDIVIDUAL ---
+        # --- TOGGLE INDIVIDUAL (CORRIGIDO REFRESH MANUAL) ---
         elif data.startswith("toggle_sched:"):
             sid = int(data.split(":")[1])
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
@@ -565,9 +623,12 @@ async def setup_command_handlers(client, storage, teleshare):
                 new_state = not target['active']
                 teleshare.session_storage.set_scheduled_message_active(sid, new_state)
                 
-                target['active'] = new_state
+                # ATUALIZAÇÃO MANUAL DA TELA (Refresh sem recursão)
+                target['active'] = new_state # Atualiza objeto localmente
                 status_str = "🟢 Ativo" if target['active'] else "⏸️ Pausado"
+                
                 time_label = format_schedule_label(target, for_detail=True)
+                
                 full_text = target['message_data'].get('text', '')
                 if not full_text: full_text = "(Apenas Mídia)"
                 
@@ -600,16 +661,19 @@ async def setup_command_handlers(client, storage, teleshare):
             else:
                 await event.answer("Erro ao encontrar mensagem.", alert=True)
 
+        # --- NOVO MENU DE ESCOLHA DE EDIÇÃO ---
         elif data.startswith("sched_edit_menu:"):
             sid = int(data.split(":")[1])
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
             target = next((s for s in scheduled if s["id"] == sid), None)
             
+            # Botões padrão
             btns_menu = [
                 [Button.inline("✏️ Apenas Texto", f"sched_edit_text:{sid}".encode())],
                 [Button.inline("🖼️ Apenas Mídia", f"sched_edit_media:{sid}".encode())]
             ]
             
+            # --- DETECÇÃO DE LINK ---
             links = get_unique_links(target['message_data']) if target else []
             if links:
                 btns_menu.append([Button.inline(f"🔗 Editar Links ({len(links)})", f"sched_link_list:{sid}".encode())])
@@ -638,7 +702,9 @@ async def setup_command_handlers(client, storage, teleshare):
             btns = []
             
             for i, link in enumerate(links):
+                # Trunca o link se for muito longo para o botão
                 label = link if len(link) < 30 else link[:27] + "..."
+                # Passa o índice do link na lista para o próximo callback
                 btns.append([Button.inline(f"🔗 {label}", f"sched_sel_link:{sid}:{i}".encode())])
                 
             btns.append([Button.inline("🔙 Voltar", f"sched_edit_menu:{sid}".encode())])
@@ -721,8 +787,12 @@ async def setup_command_handlers(client, storage, teleshare):
         elif data.startswith("sched_do_del:"):
             sid = int(data.split(":")[1])
             teleshare.session_storage.delete_scheduled_message(sid)
+            
             await event.answer("✅ Agendamento excluído!", alert=False)
+            
+            # --- ATUALIZAÇÃO MANUAL DA TELA ---
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
+            
             if not scheduled:
                 await event.edit("📭 **Nenhum agendamento (ativo ou inativo).**", 
                                buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]])
@@ -732,9 +802,11 @@ async def setup_command_handlers(client, storage, teleshare):
                     for rid in msg['redirection_ids']:
                         if rid not in groups: groups[rid] = []
                         groups[rid].append(msg)
+                
                 btns = []
                 for rid, msgs in groups.items():
                     btns.append([Button.inline(f"📂 {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
+                
                 btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
                 await event.edit("🗑️ **Agendamento apagado.**\n\nSelecione um Sistema para continuar:", buttons=btns)
 
@@ -753,6 +825,7 @@ async def setup_command_handlers(client, storage, teleshare):
              user_states[user_id] = {"state": "waiting_bulk_del_sched", "phone": phone, "teleshare": teleshare}
              await event.edit("🗑️ **Exclusão em Massa**\n\nEnvie os IDs dos agendamentos que deseja excluir, separados por vírgula.\nExemplo: `10, 15, 22`\n\nEnvie `/cancel` para cancelar.", buttons=get_back_button(b"menu_sched"))
 
+        # --- OUTROS MENUS ---
         elif data == "menu_chats":
             await event.delete()
             await chats_command(event)
@@ -780,6 +853,7 @@ async def setup_command_handlers(client, storage, teleshare):
         state = user_states[user_id]
         message = event.message.text
 
+        # --- FLUXO DE CONEXÃO ---
         if state["state"] == "waiting_phone":
             phone = validate_phone_number(message)
             if phone:
@@ -835,6 +909,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond(f"❌ Erro: {str(e)}", buttons=get_back_button(b"menu_connect"))
             return
 
+        # --- CRIAÇÃO DE REPASSES ---
         if state["state"] == "waiting_redir_name":
             user_states[user_id].update({"state": "waiting_sources_destinations", "redirection_id": message, "is_edit": False})
             await event.respond(f"🆕 Criando Repasse: `{message}`\nAgora envie as IDs de Fonte e Destino **(sem o sinal de menos)**:\n`FONTE1,FONTE2 - DESTINO1,DESTINO2`", buttons=get_back_button(b"menu_redir"))
@@ -865,6 +940,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond(f"❌ Erro: {e}", buttons=get_back_button(b"menu_redir"))
             return
 
+        # --- LISTAS (Simplificado para manter o tamanho) ---
         if state["state"] in ["configuring_whitelist", "configuring_blacklist"]:
             list_type = "whitelist" if state["state"] == "configuring_whitelist" else "blacklist"
             if message.lower() == '/done':
@@ -934,6 +1010,7 @@ async def setup_command_handlers(client, storage, teleshare):
             except: pass
             return
 
+        # --- NOVOS ESTADOS DE EDIÇÃO INDIVIDUAL ---
         if state["state"] == "waiting_sched_edit_text":
             if message.lower() == '/cancel':
                 del user_states[user_id]
@@ -1028,60 +1105,6 @@ async def setup_command_handlers(client, storage, teleshare):
                     await m.edit(f"Erro: {e}")
             return
 
-        # --- PROCESSADOR: NOVO LINK ---
-        if state["state"] == "waiting_sched_new_link":
-            if message.lower() == '/cancel':
-                del user_states[user_id]
-                await event.respond("Cancelado.", buttons=get_main_menu())
-                return
-            
-            new_url = message.strip()
-            # Validação simples
-            if not new_url.startswith(('http://', 'https://')):
-                if not new_url.startswith('www.'):
-                    await event.respond("❌ Link inválido. Deve começar com http:// ou https://")
-                    return
-                new_url = 'https://' + new_url
-
-            phone = state["phone"]
-            sid = state["edit_id"]
-            old_link = state["old_link_value"]
-            
-            scheduled = state["teleshare"].session_storage.get_scheduled_messages(phone, active_only=False)
-            target = next((s for s in scheduled if s["id"] == sid), None)
-            
-            if not target:
-                await event.respond("Erro: Agendamento não encontrado.")
-                del user_states[user_id]
-                return
-
-            new_data = target["message_data"].copy()
-            current_text = new_data.get('text', '')
-            
-            # 1. Atualizar Entidades
-            if 'entities' in new_data:
-                for ent in new_data['entities']:
-                    if ent.get('type') == 'MessageEntityTextUrl':
-                        if ent.get('url') == old_link:
-                            ent['url'] = new_url
-            
-            # 2. Atualizar Texto Cru (com e sem protocolo)
-            escaped_old_link = re.escape(old_link)
-            new_text = re.sub(escaped_old_link, new_url, current_text)
-            
-            # Tenta também sem protocolo caso o link velho tenha sido salvo com https mas no texto esteja sem
-            if "https://" in old_link:
-                simple_old = old_link.replace("https://", "").replace("http://", "")
-                if simple_old in new_text:
-                    new_text = new_text.replace(simple_old, new_url)
-
-            new_data['text'] = new_text
-
-            state["teleshare"].session_storage.update_scheduled_message_data(sid, new_data)
-            await event.respond(f"✅ Link `{old_link}` substituído por `{new_url}` com sucesso!", buttons=get_main_menu())
-            del user_states[user_id]
-            return
-
         if state["state"] == "waiting_sched_edit_time":
             if message.lower() == '/cancel':
                 del user_states[user_id]
@@ -1147,10 +1170,8 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond("❌ Formato inválido.", buttons=get_back_button(b"menu_sched"))
             return
 
-        # --- PROCESSADOR DE CRIAÇÃO (AGORA COM WIZARD DE LINKS) ---
         if state["state"] == "waiting_schedule_message":
             if message.lower() == '/done':
-                # Verifica se há conteúdo
                 if not state["message_data"]["text"] and not state["message_data"]["media"]:
                     await event.respond("❌ Vazio.", buttons=get_main_menu())
                     del user_states[user_id]
@@ -1158,12 +1179,11 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 # --- LÓGICA DE DETECÇÃO DE LINKS ---
                 tg_links = get_telegram_links(state["message_data"])
-                
-                # Se encontrou links, inicia o Wizard
                 if tg_links:
                     state["detected_links_queue"] = tg_links
                     state["backups_configured"] = {}
                     
+                    # Inicia o Wizard
                     first_link = tg_links[0]
                     state["state"] = "waiting_backup_link"
                     
@@ -1183,7 +1203,6 @@ async def setup_command_handlers(client, storage, teleshare):
                 del user_states[user_id]
                 return
 
-            # Processamento de Texto
             if event.message.text:
                 state["message_data"]["text"] = event.message.raw_text
                 if event.message.entities:
@@ -1197,7 +1216,6 @@ async def setup_command_handlers(client, storage, teleshare):
                     state["message_data"]["entities"] = serialized_entities
                 await event.respond("✅ Texto salvo.")
 
-            # Processamento de Mídia
             if event.message.media:
                 userbot = state["teleshare"].clients.get(state["phone"])
                 m = await event.respond("⏳ Processando mídia...")
