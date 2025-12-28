@@ -7,7 +7,7 @@ import re
 import base64
 import json
 from datetime import datetime, timezone, timedelta
-from telethon import TelegramClient, functions
+from telethon import TelegramClient, functions, Button  # Adicionado Button aqui
 from telethon.sessions import StringSession
 from utils.storage import Storage
 from handlers.messages import setup_message_handlers
@@ -509,7 +509,7 @@ class TeleShare:
                                         self.session_storage.update_scheduled_message_data(other_msg['id'], o_data)
                                         count_updated += 1
 
-                                # 3. Notificar Usuário (Mensagem Salvas)
+                                # 3. Notificar Usuário (Agora com Botão de Ação)
                                 try:
                                     report_txt = (
                                         f"⚠️ **Aviso de Link Expirado - TeleShare**\n\n"
@@ -523,8 +523,18 @@ class TeleShare:
                                     if count_updated > 0:
                                         report_txt += f"\n📦 **Atualização em Lote:** Encontrei e atualizei este mesmo link em outras **{count_updated}** mensagens agendadas automaticamente."
                                     
-                                    # Envia para "Saved Messages" do cliente (garantia de entrega)
-                                    await client.send_message('me', report_txt)
+                                    # NOVA LÓGICA: Envia pelo Bot com Botão se possível
+                                    if self.bot_client:
+                                        me = await client.get_me()
+                                        # Cria o botão com callback data para o bot identificar
+                                        action_button = Button.inline("🔗 Cadastrar Novo Reserva", data=f"newbkp:{msg_id}")
+                                        
+                                        await self.bot_client.send_message(me.id, report_txt, buttons=action_button)
+                                        logger.info(f"Notificação enviada via BOT para {me.id}")
+                                    else:
+                                        # Fallback para Mensagens Salvas (como antes)
+                                        await client.send_message('me', report_txt)
+                                        
                                 except Exception as e_notify:
                                     logger.error(f"Erro ao notificar usuário sobre troca de link: {e_notify}")
 

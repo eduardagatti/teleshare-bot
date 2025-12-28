@@ -202,6 +202,37 @@ async def setup_command_handlers(client, storage, teleshare):
             user_states.pop(user_id, None)
             await event.edit("🤖 **Painel de Controle TeleShare**\n\nEscolha uma opção para começar:", buttons=get_main_menu())
 
+        # --- HANDLER PARA CADASTRAR NOVO LINK RESERVA (DO BOTÃO DE ALERTA) ---
+        elif data.startswith("newbkp:"):
+            # Extrai o ID da mensagem do callback data (ex: newbkp:123)
+            msg_id_str = data.split(':')[1]
+            
+            try:
+                msg_id = int(msg_id_str)
+                
+                # Busca informações da mensagem para dar contexto
+                # O usuário precisa estar no estado correto para o handlers/messages.py capturar o texto
+                
+                # Armazena estado no user_states
+                user_states[user_id] = {
+                    'state': 'AWAITING_NEW_BACKUP_LINK_FIX',
+                    'target_msg_id': msg_id,
+                    'phone': phone,
+                    'teleshare': teleshare
+                }
+                
+                await event.respond(
+                    "🔗 **Cadastro de Novo Link Reserva**\n\n"
+                    "Por favor, envie agora o **NOVO Link Reserva** (ex: `https://t.me/novocanal`).\n\n"
+                    "ℹ️ _Este link será aplicado automaticamente a esta mensagem e a todas as outras que compartilham os mesmos links principais._"
+                )
+                # Remove o botão da mensagem original para não clicarem de novo
+                await event.delete()
+                
+            except Exception as e:
+                logger.error(f"Erro callback newbkp: {e}")
+                await event.answer("❌ Erro ao processar solicitação.", alert=True)
+
         elif data == "menu_connect":
             user_states[user_id] = {"state": "waiting_phone", "teleshare": teleshare}
             await event.edit(
@@ -285,9 +316,9 @@ async def setup_command_handlers(client, storage, teleshare):
                 src_count = len(config.get("sources", []))
                 dst_count = len(config.get("destinations", []))
                 msg = (f"⚙️ **Gerenciando:** `{rid}`\n"
-                       f"📊 **Status:** {status}\n"
-                       f"🔌 **Fontes:** {src_count} | **Destinos:** {dst_count}\n\n"
-                       "Escolha uma configuração:")
+                        f"📊 **Status:** {status}\n"
+                        f"🔌 **Fontes:** {src_count} | **Destinos:** {dst_count}\n\n"
+                        "Escolha uma configuração:")
                 btns = [
                     [Button.inline("🔌 Editar Fontes/Destinos", f"edit_io:{rid}".encode())],
                     [Button.inline("⏯️ Ativar/Desativar", f"toggle_redir:{rid}".encode()), Button.inline("🗑️ Excluir", f"del_redir_conf:{rid}".encode())],
