@@ -7,7 +7,7 @@ import re
 import base64
 import json
 from datetime import datetime, timezone, timedelta
-from telethon import TelegramClient, functions, Button  # Adicionado Button aqui
+from telethon import TelegramClient, functions, Button
 from telethon.sessions import StringSession
 from utils.storage import Storage
 from handlers.messages import setup_message_handlers
@@ -72,7 +72,10 @@ class TeleShare:
                 session_string = client.session.save()
                 save_result = self.session_storage.save_session(phone_number, session_string)
                 logger.info(f"Sessão salva para {phone_number}: {'sucesso' if save_result else 'falha'}")
-                await setup_message_handlers(client, self.storage)
+                
+                # --- CORREÇÃO AQUI: Define is_bot=False para clientes de usuário ---
+                await setup_message_handlers(client, self.storage, is_bot=False)
+                
                 self.clients[phone_number] = client
                 logger.info(f"Cliente iniciado e adicionado a self.clients para {phone_number}")
                 return True
@@ -667,6 +670,10 @@ class TeleShare:
     async def run(self):
         while True:
             try:
+                # --- CORREÇÃO AQUI: INICIA HANDLERS DO BOT ---
+                if self.bot_client:
+                    await setup_message_handlers(self.bot_client, self.storage, is_bot=True)
+
                 await self.start_all_clients()
                 asyncio.create_task(self.process_scheduled_messages())
                 last_save_time = 0

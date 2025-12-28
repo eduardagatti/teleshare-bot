@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 from utils.filters import should_filter_message, filter_by_keyword
 from handlers.commands import user_states, get_main_menu # Importação crucial para os estados
 
-# Importação das Entidades (Adicionado MessageMediaWebPage e Unsupported)
+# Importação das Entidades
 from telethon.tl.types import (
     MessageEntityBold, MessageEntityItalic, MessageEntityStrike,
     MessageEntityUnderline, MessageEntityCode, MessageEntityPre,
@@ -235,116 +235,122 @@ async def add_watermark_to_image(image_data, watermark_text):
         return output
 
 
-async def setup_message_handlers(client, storage):
-    logger.info("Configurando manipuladores de mensagens para o cliente")
+async def setup_message_handlers(client, storage, is_bot=False):
+    """
+    Configura handlers. Se is_bot=True, configura APENAS a captura de comandos do bot.
+    Se is_bot=False, configura APENAS o repasse de mensagens.
+    """
+    logger.info(f"Configurando manipuladores de mensagens para o cliente (Bot: {is_bot})")
 
-    # --- NOVO HANDLER PARA CAPTURAR MENSAGENS DO BOT (NOVO LINK RESERVA) ---
-    @client.on(events.NewMessage(incoming=True))
-    async def handle_bot_incoming_message(event):
-        # Verifica se o evento é uma mensagem privada para o BOT e se o usuário tem estado
-        # O sender_id do evento é o ID do usuário que enviou a mensagem
-        sender_id = event.sender_id
-        
-        # Só processa se o usuário estiver em um estado de espera de input
-        if sender_id in user_states:
-            state = user_states[sender_id]
+    # =========================================================================
+    # LÓGICA DO BOT (CAPTURA DE INPUT DO USUÁRIO) - EXECUTA E PARA
+    # =========================================================================
+    if is_bot:
+        @client.on(events.NewMessage(incoming=True))
+        async def handle_bot_incoming_message(event):
+            sender_id = event.sender_id
             
-            # --- FLUXO DE CORREÇÃO DE LINK RESERVA ---
-            if state.get('state') == 'AWAITING_NEW_BACKUP_LINK_FIX':
-                text = event.message.message.strip()
-                target_msg_id = state.get('target_msg_id')
-                teleshare = state.get('teleshare') # Precisamos da instância do teleshare aqui
+            # Só processa se o usuário estiver em um estado de espera de input
+            if sender_id in user_states:
+                state = user_states[sender_id]
                 
-                # Validação simples de link
-                if not text.startswith(('http://', 'https://', 't.me/')):
-                    await event.respond("❌ Link inválido. Envie um link válido (ex: https://t.me/...). Tente novamente.")
-                    return
+                # --- FLUXO DE CORREÇÃO DE LINK RESERVA ---
+                if state.get('state') == 'AWAITING_NEW_BACKUP_LINK_FIX':
+                    text = event.message.message.strip()
+                    target_msg_id = state.get('target_msg_id')
+                    teleshare = state.get('teleshare') 
+                    
+                    # Validação simples de link
+                    if not text.startswith(('http://', 'https://', 't.me/')):
+                        await event.respond("❌ Link inválido. Envie um link válido (ex: https://t.me/...). Tente novamente.")
+                        raise events.StopPropagation # Impede outros handlers
 
-                new_backup_link = text
-                
-                try:
-                    # Recupera a mensagem alvo
-                    scheduled_msgs = teleshare.session_storage.get_scheduled_messages(active_only=True)
-                    target_msg = next((m for m in scheduled_msgs if m['id'] == target_msg_id), None)
+                    new_backup_link = text
                     
-                    if not target_msg:
-                        await event.respond("❌ A mensagem agendada original não foi encontrada.")
-                        del user_states[sender_id]
-                        return
-
-                    phone = target_msg['phone_number']
-                    msg_data = target_msg['message_data']
-                    msg_text = msg_data.get('text', '')
-                    
-                    # Lógica para identificar Links Principais na mensagem
-                    regex = r'(https?://t\.me/[^\s]+|t\.me/[^\s]+)'
-                    found_links = re.findall(regex, msg_text)
-                    
-                    if msg_data.get('buttons'):
-                        for btn in msg_data['buttons']:
-                            if 'url' in btn: found_links.append(btn['url'])
-                    
-                    unique_links = list(set(found_links))
-                    
-                    if not unique_links:
-                        await event.respond("⚠️ Não encontrei nenhum link na mensagem original para associar este reserva. Cancelado.")
-                        del user_states[sender_id]
-                        return
-                    
-                    count_updated = 0
-                    
-                    # Atualiza TODAS as mensagens desse usuário que contenham esses links
-                    all_user_msgs = teleshare.session_storage.get_scheduled_messages(phone_number=phone, active_only=True)
-                    
-                    for msg in all_user_msgs:
-                        m_data = msg['message_data']
-                        m_text = m_data.get('text', '')
-                        m_backups = m_data.get('backups', {})
-                        modified = False
+                    try:
+                        # Recupera a mensagem alvo
+                        scheduled_msgs = teleshare.session_storage.get_scheduled_messages(active_only=True)
+                        target_msg = next((m for m in scheduled_msgs if m['id'] == target_msg_id), None)
                         
-                        # Verifica se a mensagem tem algum dos links identificados
-                        for main_link in unique_links:
-                            simple_main = main_link.replace("https://", "").replace("http://", "")
-                            
-                            has_link = (main_link in m_text or simple_main in m_text)
-                            if not has_link and m_data.get('buttons'):
-                                for b in m_data['buttons']:
-                                    if b.get('url') == main_link or b.get('url') == simple_main:
-                                        has_link = True
-                                        break
-                            
-                            if has_link:
-                                m_backups[main_link] = new_backup_link
-                                modified = True
-                        
-                        if modified:
-                            m_data['backups'] = m_backups
-                            teleshare.session_storage.update_scheduled_message_data(msg['id'], m_data)
-                            count_updated += 1
-                    
-                    await event.respond(
-                        f"✅ **Sucesso!**\n\n"
-                        f"O novo link reserva `{new_backup_link}` foi cadastrado.\n"
-                        f"📦 Aplicado em **{count_updated}** mensagens agendadas que continham os mesmos links.",
-                        buttons=get_main_menu()
-                    )
-                    
-                except Exception as e:
-                    logger.error(f"Erro ao salvar novo backup via chat: {e}")
-                    await event.respond(f"❌ Erro ao salvar: {e}")
-                
-                del user_states[sender_id]
-                # Interrompe a propagação para não acionar outros handlers
-                raise events.StopPropagation
+                        if not target_msg:
+                            await event.respond("❌ A mensagem agendada original não foi encontrada.")
+                            del user_states[sender_id]
+                            raise events.StopPropagation
 
-    # --- HANDLER ORIGINAL DE REPASSES (MANTIDO INTACTO) ---
+                        phone = target_msg['phone_number']
+                        msg_data = target_msg['message_data']
+                        msg_text = msg_data.get('text', '')
+                        
+                        # Lógica para identificar Links Principais na mensagem
+                        regex = r'(https?://t\.me/[^\s]+|t\.me/[^\s]+)'
+                        found_links = re.findall(regex, msg_text)
+                        
+                        if msg_data.get('buttons'):
+                            for btn in msg_data['buttons']:
+                                if 'url' in btn: found_links.append(btn['url'])
+                        
+                        unique_links = list(set(found_links))
+                        
+                        if not unique_links:
+                            await event.respond("⚠️ Não encontrei nenhum link na mensagem original para associar este reserva. Cancelado.")
+                            del user_states[sender_id]
+                            raise events.StopPropagation
+                        
+                        count_updated = 0
+                        
+                        # Atualiza TODAS as mensagens desse usuário que contenham esses links
+                        all_user_msgs = teleshare.session_storage.get_scheduled_messages(phone_number=phone, active_only=True)
+                        
+                        for msg in all_user_msgs:
+                            m_data = msg['message_data']
+                            m_text = m_data.get('text', '')
+                            m_backups = m_data.get('backups', {})
+                            modified = False
+                            
+                            # Verifica se a mensagem tem algum dos links identificados
+                            for main_link in unique_links:
+                                simple_main = main_link.replace("https://", "").replace("http://", "")
+                                
+                                has_link = (main_link in m_text or simple_main in m_text)
+                                if not has_link and m_data.get('buttons'):
+                                    for b in m_data['buttons']:
+                                        if b.get('url') == main_link or b.get('url') == simple_main:
+                                            has_link = True
+                                            break
+                                
+                                if has_link:
+                                    m_backups[main_link] = new_backup_link
+                                    modified = True
+                            
+                            if modified:
+                                m_data['backups'] = m_backups
+                                teleshare.session_storage.update_scheduled_message_data(msg['id'], m_data)
+                                count_updated += 1
+                        
+                        await event.respond(
+                            f"✅ **Sucesso!**\n\n"
+                            f"O novo link reserva `{new_backup_link}` foi cadastrado.\n"
+                            f"📦 Aplicado em **{count_updated}** mensagens agendadas que continham os mesmos links.",
+                            buttons=get_main_menu()
+                        )
+                        
+                    except Exception as e:
+                        logger.error(f"Erro ao salvar novo backup via chat: {e}")
+                        await event.respond(f"❌ Erro ao salvar: {e}")
+                    
+                    del user_states[sender_id]
+                    # Interrompe a propagação para não acionar outros handlers
+                    raise events.StopPropagation
+        
+        # Se for BOT, encerra aqui. Não registra handlers de repasse.
+        return 
+
+    # =========================================================================
+    # LÓGICA DO USERBOT (REPASSE DE MENSAGENS)
+    # =========================================================================
+
     @client.on(events.NewMessage)
     async def handle_new_message(event):
-        # Ignora mensagens se já foram processadas pelo handler do bot acima
-        # (O StopPropagation acima cuida disso se entrar no if, mas para segurança:)
-        if event.sender_id in user_states and user_states[event.sender_id].get('state') == 'AWAITING_NEW_BACKUP_LINK_FIX':
-             return
-
         chat_id = str(event.chat_id)
         message = event.message
         grouped_id = getattr(message, 'grouped_id', None)
