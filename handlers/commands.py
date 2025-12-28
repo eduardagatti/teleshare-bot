@@ -447,12 +447,12 @@ async def setup_command_handlers(client, storage, teleshare):
 
         elif data == "sched_imp_wiz_start":
             state = user_states.get(user_id)
+            # SE A FILA ESTIVER VAZIA OU NÃO EXISTIR -> VAI PARA O RESUMO
             if not state or not state.get("link_groups_queue"):
-                # Se não tiver links ou fila acabou, vai pro resumo final
                 await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_imp_summ"))
                 return
             
-            # Pega o próximo da fila (sem remover ainda, removemos na decisão)
+            # Pega o próximo da fila (sem remover ainda)
             link, count = state["link_groups_queue"][0]
             
             await event.edit(
@@ -461,8 +461,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 f"Presente em **{count}** mensagens.\n"
                 "Deseja substituí-lo nessas cópias?",
                 buttons=[
-                    [Button.inline("✏️ Sim, substituir", b"sched_imp_yes")],
-                    [Button.inline("⏩ Não / Pular", b"sched_imp_no")],
+                    [Button.inline("✏️ Sim", b"sched_imp_yes"), Button.inline("⏩ Não", b"sched_imp_no")],
                     [Button.inline("❌ Cancelar Tudo", f"sched_group:{state['target_rid']}".encode())]
                 ]
             )
@@ -1960,7 +1959,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond(f"❌ Erro: {e}", buttons=get_back_button(b"menu_sched"))
             return
 
-        # --- ESTADO DO WIZARD DE IMPORTAÇÃO (INPUT DE TEXTO) ---
+        # --- NOVO: INPUT DO WIZARD DE IMPORTAÇÃO ---
         if state["state"] == "waiting_import_link_replacement":
             new_link = message.strip()
             old_link = state["current_link_edit"]
@@ -1968,14 +1967,19 @@ async def setup_command_handlers(client, storage, teleshare):
             # Salva a substituição
             state["replacements"][old_link] = new_link
             
-            # Remove da fila
-            state["link_groups_queue"].pop(0)
+            # Remove o link atual da fila pois já foi processado
+            if state["link_groups_queue"]:
+                state["link_groups_queue"].pop(0)
             
             await event.respond(f"✅ Substituição salva: `{old_link}` -> `{new_link}`")
             
-            # Chama o próximo passo (Wizard Loop)
-            # Como é uma mensagem de texto, enviamos um novo menu para continuar
-            await event.respond("Clique para continuar:", buttons=[[Button.inline("▶️ Próximo Link", b"sched_imp_wiz_start")]])
+            # VERIFICA SE AINDA TEM MAIS LINKS
+            if state["link_groups_queue"]:
+                # Se tem mais, mostra botão para ir para o próximo
+                await event.respond("Clique para continuar:", buttons=[[Button.inline("▶️ Próximo Link", b"sched_imp_wiz_start")]])
+            else:
+                # Se acabou, mostra botão para ver o Resumo Final
+                await event.respond("✅ Todos os links verificados!", buttons=[[Button.inline("📝 Ver Resumo e Concluir", b"sched_imp_summ")]])
             return
 
     @client.on(events.NewMessage(pattern='/start'))
