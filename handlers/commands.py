@@ -244,6 +244,41 @@ async def setup_command_handlers(client, storage, teleshare):
         current_sort_name = sort_names.get(sort_mode, 'Horário')
         
         await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n⚡ Ordenação: **{current_sort_name}**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
+    
+    # --- HELPER: MENU DE CONFIGURAÇÃO DE AGENDAMENTOS ---
+    async def render_sched_settings(event, phone):
+        settings = teleshare.session_storage.get_bot_settings(phone)
+        curr = settings.get('sched_sort', 'time')
+        def check(val): return "✅" if curr == val else "⬜"
+
+        await event.edit(
+            "📅 **Ordenar Agendamentos**\n\n"
+            "Escolha como deseja listar suas mensagens agendadas:",
+            buttons=[
+                [Button.inline(f"{check('time')} Por Horário (Padrão)", b"set_cfg:sched:time")],
+                [Button.inline(f"{check('newest')} Do Mais Recente", b"set_cfg:sched:newest")],
+                [Button.inline(f"{check('oldest')} Do Mais Antigo", b"set_cfg:sched:oldest")],
+                [Button.inline(f"{check('id')} Por ID", b"set_cfg:sched:id")],
+                [Button.inline("🔙 Voltar", b"menu_config")]
+            ]
+        )
+
+    # --- HELPER: MENU DE CONFIGURAÇÃO DE REPASSES ---
+    async def render_redir_settings(event, phone):
+        settings = teleshare.session_storage.get_bot_settings(phone)
+        curr = settings.get('redir_sort', 'newest')
+        def check(val): return "✅" if curr == val else "⬜"
+
+        await event.edit(
+            "🔄 **Ordenar Repasses**\n\n"
+            "Escolha a ordem da lista de sistemas:",
+            buttons=[
+                [Button.inline(f"{check('newest')} Mais Recentes Primeiro", b"set_cfg:redir:newest")],
+                [Button.inline(f"{check('oldest')} Mais Antigos Primeiro", b"set_cfg:redir:oldest")],
+                [Button.inline(f"{check('alpha')} Ordem Alfabética (A-Z)", b"set_cfg:redir:alpha")],
+                [Button.inline("🔙 Voltar", b"menu_config")]
+            ]
+        )
     # -----------------------------------------------------------------
 
     @client.on(events.CallbackQuery)
@@ -267,7 +302,7 @@ async def setup_command_handlers(client, storage, teleshare):
             user_states.pop(user_id, None)
             await event.edit("🤖 **Painel de Controle TeleShare**\n\nEscolha uma opção para começar:", buttons=get_main_menu())
 
-        # --- MENU DE CONFIGURAÇÕES (NOVO) ---
+        # --- MENU DE CONFIGURAÇÕES ---
         elif data == "menu_config":
             await event.edit(
                 "⚙️ **Configurações de Visualização**\n\n"
@@ -279,45 +314,14 @@ async def setup_command_handlers(client, storage, teleshare):
                 ]
             )
 
-        # --- SUB-MENU: ORDENAR AGENDAMENTOS ---
+        # --- SUB-MENUS DE CONFIGURAÇÃO (Usando as Helpers) ---
         elif data == "conf_sched_menu":
-            settings = teleshare.session_storage.get_bot_settings(phone)
-            curr = settings.get('sched_sort', 'time')
-            
-            # Função local para marcar o selecionado
-            def check(val): return "✅" if curr == val else "⬜"
+            await render_sched_settings(event, phone)
 
-            await event.edit(
-                "📅 **Ordenar Agendamentos**\n\n"
-                "Escolha como deseja listar suas mensagens agendadas:",
-                buttons=[
-                    [Button.inline(f"{check('time')} Por Horário (Padrão)", b"set_cfg:sched:time")],
-                    [Button.inline(f"{check('newest')} Do Mais Recente", b"set_cfg:sched:newest")],
-                    [Button.inline(f"{check('oldest')} Do Mais Antigo", b"set_cfg:sched:oldest")],
-                    [Button.inline(f"{check('id')} Por ID (Exibe o número do ID)", b"set_cfg:sched:id")],
-                    [Button.inline("🔙 Voltar", b"menu_config")]
-                ]
-            )
-
-        # --- SUB-MENU: ORDENAR REPASSES ---
         elif data == "conf_redir_menu":
-            settings = teleshare.session_storage.get_bot_settings(phone)
-            curr = settings.get('redir_sort', 'newest')
-            
-            def check(val): return "✅" if curr == val else "⬜"
+            await render_redir_settings(event, phone)
 
-            await event.edit(
-                "🔄 **Ordenar Repasses**\n\n"
-                "Escolha a ordem da lista de sistemas:",
-                buttons=[
-                    [Button.inline(f"{check('newest')} Mais Recentes Primeiro", b"set_cfg:redir:newest")],
-                    [Button.inline(f"{check('oldest')} Mais Antigos Primeiro", b"set_cfg:redir:oldest")],
-                    [Button.inline(f"{check('alpha')} Ordem Alfabética (A-Z)", b"set_cfg:redir:alpha")],
-                    [Button.inline("🔙 Voltar", b"menu_config")]
-                ]
-            )
-
-        # --- AÇÃO: SALVAR CONFIGURAÇÃO ---
+        # --- AÇÃO: SALVAR CONFIGURAÇÃO (Atualiza visual em tempo real) ---
         elif data.startswith("set_cfg:"):
             parts = data.split(":")
             category = parts[1] # sched ou redir
@@ -326,11 +330,13 @@ async def setup_command_handlers(client, storage, teleshare):
             key = f"{category}_sort"
             teleshare.session_storage.update_bot_setting(phone, key, value)
             
-            # Recarrega o menu correspondente para mostrar o ✅ atualizado
+            # Feedback visual e reload imediato
+            await event.answer("✅ Preferência salva!", alert=False)
+            
             if category == "sched":
-                await callback_handler(events.CallbackQuery(event.original_update, data=b"conf_sched_menu"))
+                await render_sched_settings(event, phone)
             else:
-                await callback_handler(events.CallbackQuery(event.original_update, data=b"conf_redir_menu"))
+                await render_redir_settings(event, phone)
 
         # --- HANDLER PARA CADASTRAR NOVO LINK RESERVA (DO BOTÃO DE ALERTA) ---
         elif data.startswith("newbkp:"):
