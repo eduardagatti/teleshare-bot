@@ -5,6 +5,7 @@ import os
 import time
 import re
 import base64
+import json
 from datetime import datetime, timezone, timedelta
 from telethon import TelegramClient, functions
 from telethon.sessions import StringSession
@@ -161,6 +162,30 @@ class TeleShare:
     def len_utf16(self, text):
         return len(text.encode('utf-16-le')) // 2
 
+    # --- Função Auxiliar: Serializar Entidades para salvar no JSON do Banco ---
+    def serialize_entities(self, entities):
+        """Converte objetos MessageEntity do Telethon de volta para lista de dicionários JSON."""
+        json_entities = []
+        for ent in entities:
+            data = {'offset': ent.offset, 'length': ent.length}
+            if isinstance(ent, MessageEntityBold): data['type'] = 'MessageEntityBold'
+            elif isinstance(ent, MessageEntityItalic): data['type'] = 'MessageEntityItalic'
+            elif isinstance(ent, MessageEntityStrike): data['type'] = 'MessageEntityStrike'
+            elif isinstance(ent, MessageEntityUnderline): data['type'] = 'MessageEntityUnderline'
+            elif isinstance(ent, MessageEntityCode): data['type'] = 'MessageEntityCode'
+            elif isinstance(ent, MessageEntitySpoiler): data['type'] = 'MessageEntitySpoiler'
+            elif isinstance(ent, MessageEntityPre): 
+                data['type'] = 'MessageEntityPre'
+                data['language'] = ent.language
+            elif isinstance(ent, MessageEntityTextUrl): 
+                data['type'] = 'MessageEntityTextUrl'
+                data['url'] = ent.url
+            elif isinstance(ent, MessageEntityCustomEmoji): 
+                data['type'] = 'MessageEntityCustomEmoji'
+                data['document_id'] = ent.document_id
+            json_entities.append(data)
+        return json_entities
+
     # --- Processamento com Correção Matemática de Offsets ---
     def process_text_and_entities(self, text, json_entities):
         if not text: return "", []
@@ -248,18 +273,20 @@ class TeleShare:
         return final_text, final_entities
 
     # --- VERIFICAÇÃO DE LINKS (A "BALA NA AGULHA" - CORRIGIDO) ---
-    async def verify_and_swap_links(self, client, text, entities, backups_config):
+    async def verify_and_swap_links(self, client, text, entities, backups_config, buttons=None):
         """
         Verifica se os links originais estão ativos. Se não, troca pelo backup.
         Usa ResolveUsernameRequest para evitar cache e garantir checagem real.
-        Retorna (novo_texto, novas_entidades).
+        Retorna (novo_texto, novas_entidades, novos_botoes, lista_trocas).
         """
         if not backups_config:
-            return text, entities
+            return text, entities, buttons, []
 
         new_text = text
         import copy
         new_entities = copy.deepcopy(entities) if entities else []
+        new_buttons = copy.deepcopy(buttons) if buttons else []
+        swaps_occurred = [] # Lista de dicionários {'original': '...', 'new': '...'}
         
         for original_link, backup_link in backups_config.items():
             is_active = True
@@ -291,6 +318,7 @@ class TeleShare:
                         username = parts[-1].split("/")[0]
                     else:
                         # Tenta pegar a primeira parte se não tiver domínio explícito
+                        parts = [clean_link] # Fallback
                         username = clean_link.split("/")[0]
 
                     # Remove query params (?start=...)
@@ -298,7 +326,9 @@ class TeleShare:
                     
                     try:
                         # ResolveUsernameRequest força a checagem na API
-                        await client(ResolveUsernameRequest(username))
+                        # Evita checar caminhos complexos que não são usernames
+                        if '/' not in username:
+                            await client(ResolveUsernameRequest(username))
                     except (ValueError, Exception) as e:
                         logger.warning(f"Link {original_link} (user: {username}) falhou na checagem: {e}")
                         is_active = False
@@ -309,6 +339,9 @@ class TeleShare:
 
             if not is_active:
                 logger.info(f"🚨 Link CAIU: {original_link}. Substituindo por: {backup_link}")
+                swaps_occurred.append({'original': original_link, 'new': backup_link})
+                
+                simple_link = original_link.replace("https://", "").replace("http://", "")
                 
                 # 1. Substitui no texto cru
                 if new_text:
@@ -316,16 +349,21 @@ class TeleShare:
                     new_text = new_text.replace(original_link, backup_link)
                     
                     # Tenta substituir TAMBÉM a versão sem protocolo (ex: t.me/...)
-                    simple_link = original_link.replace("https://", "").replace("http://", "")
                     new_text = new_text.replace(simple_link, backup_link)
                 
                 # 2. Substitui nos Hyperlinks (TextUrl)
                 if new_entities:
                     for ent in new_entities:
-                        if hasattr(ent, 'url') and ent.url == original_link:
+                        if hasattr(ent, 'url') and (ent.url == original_link or ent.url == simple_link):
                             ent.url = backup_link
+
+                # 3. Substitui nos Botões (Url Buttons)
+                if new_buttons:
+                    for btn in new_buttons:
+                        if 'url' in btn and (btn['url'] == original_link or btn['url'] == simple_link):
+                            btn['url'] = backup_link
         
-        return new_text, new_entities
+        return new_text, new_entities, new_buttons, swaps_occurred
 
     async def process_scheduled_messages(self):
         # Definir Fuso Horário de Rondônia manualmente (UTC-4) para garantir estabilidade
@@ -386,25 +424,123 @@ class TeleShare:
                         message_data = msg["message_data"]
                         original_text = message_data.get("text", "") or ""
                         json_entities = message_data.get("entities", [])
+                        raw_buttons = message_data.get("buttons", [])
                         
+                        # Processa entidades básicas
                         final_text, final_entities = self.process_text_and_entities(original_text, json_entities)
                         
-                        # INTEGRAÇÃO DA VERIFICAÇÃO DE LINKS
+                        # INTEGRAÇÃO DA VERIFICAÇÃO DE LINKS COM UPDATE PERMANENTE
                         backups = message_data.get('backups', {})
+                        swaps_report = []
+                        
                         if backups:
-                            final_text, final_entities = await self.verify_and_swap_links(
-                                client, final_text, final_entities, backups
+                            final_text, final_entities, raw_buttons, swaps = await self.verify_and_swap_links(
+                                client, final_text, final_entities, backups, raw_buttons
                             )
+                            
+                            if swaps:
+                                logger.info(f"Link Swaps realizados na msg {msg_id}: {swaps}")
+                                swaps_report = swaps
+                                
+                                # 1. Atualizar a mensagem ATUAL permanentemente
+                                message_data['text'] = final_text
+                                message_data['buttons'] = raw_buttons
+                                # Serializa as entidades atualizadas de volta para JSON
+                                message_data['entities'] = self.serialize_entities(final_entities)
+                                
+                                # Remove o backup usado (pois agora ele é o oficial)
+                                for swap in swaps:
+                                    if swap['original'] in message_data['backups']:
+                                        del message_data['backups'][swap['original']]
+                                
+                                self.session_storage.update_scheduled_message_data(msg_id, message_data)
+                                
+                                # 2. Batch Update: Atualizar TODAS outras mensagens com o mesmo link
+                                all_msgs = self.session_storage.get_scheduled_messages(phone, active_only=True)
+                                count_updated = 0
+                                
+                                for other_msg in all_msgs:
+                                    if other_msg['id'] == msg_id: continue # Já atualizada
+                                    
+                                    o_data = other_msg['message_data']
+                                    o_text = o_data.get('text', '')
+                                    o_ents = o_data.get('entities', [])
+                                    o_btns = o_data.get('buttons', [])
+                                    o_backups = o_data.get('backups', {})
+                                    
+                                    changed = False
+                                    
+                                    # Processa objetos temporariamente para troca fácil
+                                    _, temp_ents = self.process_text_and_entities(o_text, o_ents)
+                                    
+                                    for swap in swaps:
+                                        orig = swap['original']
+                                        new_l = swap['new']
+                                        simple_orig = orig.replace("https://", "").replace("http://", "")
+                                        
+                                        # Troca Texto
+                                        if orig in o_text or simple_orig in o_text:
+                                            o_text = o_text.replace(orig, new_l).replace(simple_orig, new_l)
+                                            changed = True
+                                            
+                                        # Troca Entidades
+                                        for e in temp_ents:
+                                            if hasattr(e, 'url') and (e.url == orig or e.url == simple_orig):
+                                                e.url = new_l
+                                                changed = True
+                                        
+                                        # Troca Botões
+                                        if o_btns:
+                                            for b in o_btns:
+                                                if b.get('url') == orig or b.get('url') == simple_orig:
+                                                    b['url'] = new_l
+                                                    changed = True
+                                        
+                                        # Remove Backup da outra mensagem também
+                                        if orig in o_backups:
+                                            del o_backups[orig]
+                                            changed = True
 
-                        raw_buttons = message_data.get("buttons", [])
+                                    if changed:
+                                        o_data['text'] = o_text
+                                        o_data['entities'] = self.serialize_entities(temp_ents)
+                                        o_data['buttons'] = o_btns
+                                        o_data['backups'] = o_backups
+                                        self.session_storage.update_scheduled_message_data(other_msg['id'], o_data)
+                                        count_updated += 1
+
+                                # 3. Notificar Usuário (Mensagem Salvas)
+                                try:
+                                    report_txt = (
+                                        f"⚠️ **Aviso de Link Expirado - TeleShare**\n\n"
+                                        f"O sistema identificou que links expiraram na mensagem agendada **ID {msg_id}** e realizou a substituição automática.\n\n"
+                                    )
+                                    for s in swaps:
+                                        report_txt += f"❌ **Expirado:** `{s['original']}`\n✅ **Novo Link (Definido como Oficial):** `{s['new']}`\n\n"
+                                    
+                                    report_txt += f"🔄 O link reserva tornou-se o link principal permanentemente. **Por favor, cadastre um novo link reserva para segurança.**\n"
+                                    
+                                    if count_updated > 0:
+                                        report_txt += f"\n📦 **Atualização em Lote:** Encontrei e atualizei este mesmo link em outras **{count_updated}** mensagens agendadas automaticamente."
+                                    
+                                    # Envia para "Saved Messages" do cliente (garantia de entrega)
+                                    await client.send_message('me', report_txt)
+                                except Exception as e_notify:
+                                    logger.error(f"Erro ao notificar usuário sobre troca de link: {e_notify}")
+
+                        # Prepara envio (reconstrução final de texto com botões concatenados para texto normal)
+                        # Nota: Se o layout for botões inline, o tratamento seria outro, mas aqui seguimos o padrão de concatenar links no final.
+                        final_text_for_send = final_text
+                        final_entities_for_send = list(final_entities)
+                        
                         if raw_buttons:
                             for btn in raw_buttons:
                                 btn_text = f"\n\n🔗 {btn['text']}"
-                                start_pos_utf16 = self.len_utf16(final_text)
-                                final_text += btn_text
-                                link_len_utf16 = self.len_utf16(f"🔗 {btn['text']}") - self.len_utf16("🔗 ")
+                                start_pos_utf16 = self.len_utf16(final_text_for_send)
+                                final_text_for_send += btn_text
+                                # link_len_utf16 = self.len_utf16(f"🔗 {btn['text']}") - self.len_utf16("🔗 ")
                                 actual_link_start = start_pos_utf16 + self.len_utf16("\n\n🔗 ")
-                                final_entities.append(MessageEntityTextUrl(actual_link_start, self.len_utf16(btn['text']), btn['url']))
+                                final_entities_for_send.append(MessageEntityTextUrl(actual_link_start, self.len_utf16(btn['text']), btn['url']))
 
                         for redir_id in msg["redirection_ids"]:
                             redirection = self.storage.get_redirection(phone, redir_id)
@@ -483,8 +619,8 @@ class TeleShare:
                                         
                                         send_kwargs = {
                                             "file": file_to_send,
-                                            "caption": final_text,
-                                            "formatting_entities": final_entities,
+                                            "caption": final_text_for_send,
+                                            "formatting_entities": final_entities_for_send,
                                             "force_document": False,
                                             "parse_mode": None
                                         }
@@ -497,8 +633,8 @@ class TeleShare:
                                     else:
                                         await client.send_message(
                                             int(dest_id),
-                                            final_text,
-                                            formatting_entities=final_entities, 
+                                            final_text_for_send,
+                                            formatting_entities=final_entities_for_send, 
                                             link_preview=True,
                                             parse_mode=None
                                         )

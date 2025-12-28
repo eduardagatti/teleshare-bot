@@ -306,6 +306,8 @@ class SessionStorage:
             )
             conn.commit()
             conn.close()
+            # MELHORIA: Log de confirmação adicionado
+            logger.info(f"Dados da mensagem agendada ID {scheduled_id} atualizados com sucesso (Link Swap).")
             return True
         except Exception as e:
             logger.error(f"Erro ao atualizar mensagem agendada ID {scheduled_id}: {e}")
