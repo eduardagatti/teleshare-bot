@@ -105,7 +105,8 @@ class TeleShare:
         db_redirections = self.session_storage.restore_redirections()
         if db_redirections:
             self.storage.redirections = db_redirections
-            self.storage.save_redirections()
+            # CORREÇÃO AQUI: Mudado de save_redirections() para save_data()
+            self.storage.save_data()
 
         # Pega telefones do arquivo JSON local (que foi atualizado pelo banco) e do banco de sessões
         # para garantir que todos os clientes salvos sejam iniciados
@@ -309,11 +310,11 @@ class TeleShare:
             if not is_active:
                 logger.info(f"🚨 Link CAIU: {original_link}. Substituindo por: {backup_link}")
                 
-                # Substitui no texto cru
+                # 1. Substitui no texto cru
                 if new_text:
                     new_text = new_text.replace(original_link, backup_link)
                 
-                # Substitui nos Hyperlinks (TextUrl)
+                # 2. Substitui nos Hyperlinks (TextUrl)
                 if new_entities:
                     for ent in new_entities:
                         # Verifica se é um TextUrl e se o URL bate com o original
