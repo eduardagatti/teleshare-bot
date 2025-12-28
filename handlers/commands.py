@@ -8,7 +8,7 @@ import re
 from telethon import events, Button
 from telethon.tl import functions, types
 from utils.filters import validate_phone_number
-from handlers.messages import setup_message_handlers
+# REMOVIDO DAQUI PARA EVITAR CICLO: from handlers.messages import setup_message_handlers
 from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
 from datetime import datetime, time, timezone
 from dateutil.tz import gettz
@@ -914,6 +914,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 code = message.strip()
                 if code.lower().startswith("aa"): code = code[2:]
                 await state["client"].sign_in(state["phone"], code)
+                from handlers.messages import setup_message_handlers
                 await setup_message_handlers(state["client"], storage)
                 state["teleshare"].clients[state["phone"]] = state["client"]
                 await event.respond(f"✅ Sucesso! {state['phone']} conectado.", buttons=get_main_menu())
@@ -932,6 +933,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 password = message.strip()
                 if password.lower().startswith("aa"): password = password[2:]
                 await state["client"].sign_in(password=password)
+                from handlers.messages import setup_message_handlers
                 await setup_message_handlers(state["client"], storage)
                 state["teleshare"].clients[state["phone"]] = state["client"]
                 await event.respond(f"✅ Conectado!", buttons=get_main_menu())
