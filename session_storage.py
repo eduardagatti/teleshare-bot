@@ -45,12 +45,15 @@ class SessionStorage:
         )
 
     def init_db(self):
+        """Cria as tabelas necessárias se não existirem."""
         try:
             max_retries = 5
             for attempt in range(max_retries):
                 try:
                     conn = self.get_connection()
                     cursor = conn.cursor()
+                    
+                    # Tabela de sessões (Telethon)
                     cursor.execute('''
                     CREATE TABLE IF NOT EXISTS telethon_sessions (
                         phone_number TEXT PRIMARY KEY,
@@ -58,6 +61,8 @@ class SessionStorage:
                         updated_at INTEGER NOT NULL
                     )
                     ''')
+                    
+                    # Tabela de backup de redirecionamentos (JSON)
                     cursor.execute('''
                     CREATE TABLE IF NOT EXISTS redirections_backup (
                         id SERIAL PRIMARY KEY,
@@ -65,6 +70,8 @@ class SessionStorage:
                         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                     ''')
+                    
+                    # Tabela de mensagens agendadas
                     cursor.execute('''
                     CREATE TABLE IF NOT EXISTS scheduled_messages (
                         id SERIAL PRIMARY KEY,
@@ -79,9 +86,20 @@ class SessionStorage:
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                     ''')
+
+                    # --- NOVA TABELA DE CONFIGURAÇÕES (ADICIONADO AQUI) ---
+                    cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS bot_settings (
+                        phone_number VARCHAR(20) PRIMARY KEY,
+                        settings JSONB DEFAULT '{}'::jsonb,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    ''')
+                    # -----------------------------------------------------
+
                     conn.commit()
                     conn.close()
-                    logger.info("Banco de dados PostgreSQL inicializado")
+                    logger.info("Banco de dados PostgreSQL inicializado com todas as tabelas.")
                     return True
                 except Exception as inner_e:
                     logger.error(f"Tentativa {attempt+1}/{max_retries} falhou: {inner_e}")
@@ -100,10 +118,10 @@ class SessionStorage:
             cursor.execute("SELECT 1 FROM telethon_sessions WHERE phone_number = %s", (phone_number,))
             if cursor.fetchone():
                 cursor.execute("UPDATE telethon_sessions SET session_data = %s, updated_at = %s WHERE phone_number = %s",
-                              (session_string, current_time, phone_number))
+                               (session_string, current_time, phone_number))
             else:
                 cursor.execute("INSERT INTO telethon_sessions (phone_number, session_data, updated_at) VALUES (%s, %s, %s)",
-                              (phone_number, session_string, current_time))
+                               (phone_number, session_string, current_time))
             conn.commit()
             conn.close()
             logger.info(f"Sessão salva com sucesso para {phone_number}")
@@ -163,7 +181,7 @@ class SessionStorage:
             cursor.execute("SELECT 1 FROM redirections_backup LIMIT 1")
             if cursor.fetchone():
                 cursor.execute("UPDATE redirections_backup SET data = %s::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
-                              (json_data,))
+                               (json_data,))
             else:
                 cursor.execute("INSERT INTO redirections_backup (id, data) VALUES (1, %s::jsonb)", (json_data,))
             conn.commit()
@@ -232,13 +250,11 @@ class SessionStorage:
             logger.error(f"Erro ao salvar mensagem agendada para {phone_number}: {e}")
             return None
 
-    # --- GET AGENDAMENTOS (Atualizado com filtro active_only) ---
     def get_scheduled_messages(self, phone_number=None, active_only=True):
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
             
-            # Query base
             query = """
                 SELECT id, phone_number, redirection_ids, message_data, schedule_type, schedule_time, daily_time, active, last_sent
                 FROM scheduled_messages
@@ -306,7 +322,6 @@ class SessionStorage:
             )
             conn.commit()
             conn.close()
-            # MELHORIA: Log de confirmação adicionado
             logger.info(f"Dados da mensagem agendada ID {scheduled_id} atualizados com sucesso (Link Swap).")
             return True
         except Exception as e:
@@ -334,8 +349,6 @@ class SessionStorage:
         except Exception as e:
             logger.error(f"Erro ao atualizar horário do agendamento ID {scheduled_id}: {e}")
             return False
-
-    # --- NOVOS MÉTODOS DE ATIVAÇÃO/DESATIVAÇÃO ---
 
     def set_scheduled_message_active(self, scheduled_id, active):
         try:
@@ -365,10 +378,7 @@ class SessionStorage:
             logger.error(f"Erro ao atualizar status em massa para {redirection_id}: {e}")
             return 0
 
-    # --- MÉTODOS DE EXCLUSÃO (Agora HARD DELETE) ---
-
     def delete_scheduled_message(self, scheduled_id):
-        """Remove permanentemente uma mensagem agendada."""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
@@ -397,7 +407,6 @@ class SessionStorage:
             return False
 
     def delete_scheduled_messages_by_redirection_id(self, phone_number, redirection_id):
-        """Remove permanentemente agendamentos de um sistema."""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
@@ -415,7 +424,6 @@ class SessionStorage:
             return False
 
     def delete_scheduled_messages_bulk(self, ids_list):
-        """Remove permanentemente múltiplos agendamentos."""
         try:
             if not ids_list: return True
             ids_list = [int(i) for i in ids_list]
@@ -434,9 +442,7 @@ class SessionStorage:
             logger.error(f"Erro ao excluir agendamentos em massa: {e}")
             return False
         
-    
     def delete_scheduled_messages_by_redirection_and_status(self, phone_number, redirection_id, active):
-        """Remove agendamentos de um sistema filtrando por status (ativo/pausado)."""
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
@@ -453,7 +459,7 @@ class SessionStorage:
             logger.error(f"Erro ao excluir agendamentos por status: {e}")
             return 0
         
-    # --- NOVO: MÉTODOS DE CONFIGURAÇÃO (PREFERÊNCIAS) ---
+    # --- MÉTODOS DE CONFIGURAÇÃO (PREFERÊNCIAS) ---
     def get_bot_settings(self, phone):
         """Retorna as configurações do usuário ou padrões se não existirem."""
         default_settings = {
@@ -472,7 +478,8 @@ class SessionStorage:
                 return {**default_settings, **saved}
             return default_settings
         except Exception as e:
-            logger.error(f"Erro ao ler configs: {e}")
+            # logger.error(f"Erro ao ler configs: {e}")
+            # Se a tabela não existir, retorna default silenciosamente para não poluir log até ser criada
             return default_settings
 
     def update_bot_setting(self, phone, key, value):
