@@ -89,22 +89,34 @@ def deserialize_entities(entities_data):
             
     return entities
 
-# --- EXTRATOR DE LINKS ÚNICOS ---
+# --- EXTRATOR DE LINKS ÚNICOS (CORRIGIDO PARA T.ME) ---
 def get_unique_links(msg_data):
     """Retorna uma lista de strings com todos os URLs únicos encontrados na mensagem."""
     found_links = set()
     text = msg_data.get('text', '')
     entities = msg_data.get('entities', [])
     
-    # 1. Links em Entidades (Hyperlinks ou URLs reconhecidas)
+    # 1. Links em Entidades
     for ent in entities:
         if ent.get('type') == 'MessageEntityTextUrl':
             if ent.get('url'): found_links.add(ent['url'])
             
-    # 2. Links no Texto Cru (Regex)
-    url_pattern = r'(https?://[^\s]+)'
-    raw_links = re.findall(url_pattern, text)
-    for link in raw_links:
+    # 2. Links no Texto Cru (REGEX CORRIGIDO)
+    # Captura http(s)://... OU t.me/... OU telegram.me/...
+    # O group(0) do match pega a string inteira encontrada
+    url_pattern = r'(https?://[^\s]+)|((?:t|telegram)\.me/[^\s]+)'
+    
+    # finditer é mais seguro para grupos
+    for match in re.finditer(url_pattern, text):
+        link = match.group(0) # Pega o link inteiro encontrado
+        
+        # Se for um link do telegram sem protocolo, adicionamos https para padronizar a CHAVE
+        # (mas o usuário vê o link original no texto depois)
+        if link.startswith('t.me/') or link.startswith('telegram.me/'):
+            # Garante que não tem http na frente antes de adicionar
+            if not link.startswith('http'):
+                link = 'https://' + link
+        
         found_links.add(link)
         
     return sorted(list(found_links))
@@ -491,7 +503,6 @@ async def setup_command_handlers(client, storage, teleshare):
             full_text = target['message_data'].get('text', '')
             if not full_text: full_text = "(Apenas Mídia)"
             
-            # Mostra se há backups configurados
             backups = target['message_data'].get('backups', {})
             backup_status = f"\n🛡️ **Links Reserva:** {len(backups)} configurados" if backups else ""
 
@@ -614,6 +625,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 buttons=btns_menu
             )
 
+        # --- MENU DE SELEÇÃO DE LINK ---
         elif data.startswith("sched_link_list:"):
             sid = int(data.split(":")[1])
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
@@ -634,6 +646,7 @@ async def setup_command_handlers(client, storage, teleshare):
             
             await event.edit("🔗 **Selecione qual link deseja alterar:**", buttons=btns)
 
+        # --- CALLBACK: LINK SELECIONADO ---
         elif data.startswith("sched_sel_link:"):
             parts = data.split(":")
             sid = int(parts[1])
@@ -1045,14 +1058,23 @@ async def setup_command_handlers(client, storage, teleshare):
             new_data = target["message_data"].copy()
             current_text = new_data.get('text', '')
             
+            # 1. Atualizar Entidades
             if 'entities' in new_data:
                 for ent in new_data['entities']:
                     if ent.get('type') == 'MessageEntityTextUrl':
                         if ent.get('url') == old_link:
                             ent['url'] = new_url
             
+            # 2. Atualizar Texto Cru (com e sem protocolo)
             escaped_old_link = re.escape(old_link)
             new_text = re.sub(escaped_old_link, new_url, current_text)
+            
+            # Tenta também sem protocolo caso o link velho tenha sido salvo com https mas no texto esteja sem
+            if "https://" in old_link:
+                simple_old = old_link.replace("https://", "").replace("http://", "")
+                if simple_old in new_text:
+                    new_text = new_text.replace(simple_old, new_url)
+
             new_data['text'] = new_text
 
             state["teleshare"].session_storage.update_scheduled_message_data(sid, new_data)
@@ -1124,7 +1146,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond("❌ Formato inválido.", buttons=get_back_button(b"menu_sched"))
             return
 
-        # --- PROCESSADOR DE CRIAÇÃO (AGORA COM WIZARD DE LINKS) ---
+        # --- PROCESSADOR DE CRIAÇÃO (COM WIZARD DE LINKS CORRIGIDO) ---
         if state["state"] == "waiting_schedule_message":
             if message.lower() == '/done':
                 # Verifica se há conteúdo
@@ -1135,11 +1157,12 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 # --- LÓGICA DE DETECÇÃO DE LINKS ---
                 tg_links = get_telegram_links(state["message_data"])
+                
+                # Se encontrou links, inicia o Wizard
                 if tg_links:
                     state["detected_links_queue"] = tg_links
                     state["backups_configured"] = {}
                     
-                    # Inicia o Wizard
                     first_link = tg_links[0]
                     state["state"] = "waiting_backup_link"
                     
@@ -1223,7 +1246,13 @@ async def setup_command_handlers(client, storage, teleshare):
                      return
                 
                 # Salva o par original -> backup
-                state["backups_configured"][current_link] = backup_link
+                # PADRONIZAÇÃO IMPORTANTE: Salva a chave com https para bater com o processamento
+                # mas o valor (backup) fica como o user mandou
+                normalized_key = current_link
+                if not normalized_key.startswith('http'):
+                    normalized_key = 'https://' + normalized_key
+                
+                state["backups_configured"][normalized_key] = backup_link
                 await event.respond("✅ Backup salvo!")
 
             # Remove o processado

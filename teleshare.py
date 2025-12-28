@@ -105,7 +105,7 @@ class TeleShare:
         db_redirections = self.session_storage.restore_redirections()
         if db_redirections:
             self.storage.redirections = db_redirections
-            # CORREÇÃO AQUI: Mudado de save_redirections() para save_data()
+            # CORREÇÃO: Usa save_data() em vez de save_redirections()
             self.storage.save_data()
 
         # Pega telefones do arquivo JSON local (que foi atualizado pelo banco) e do banco de sessões
@@ -247,7 +247,7 @@ class TeleShare:
         
         return final_text, final_entities
 
-    # --- VERIFICAÇÃO DE LINKS (A "BALA NA AGULHA" - NOVO MÉTODO) ---
+    # --- VERIFICAÇÃO DE LINKS (A "BALA NA AGULHA" - CORRIGIDO) ---
     async def verify_and_swap_links(self, client, text, entities, backups_config):
         """
         Verifica se os links originais estão ativos. Se não, troca pelo backup.
@@ -258,21 +258,22 @@ class TeleShare:
             return text, entities
 
         new_text = text
-        # Deep copy para não alterar a referência original se falhar
         import copy
         new_entities = copy.deepcopy(entities) if entities else []
         
         for original_link, backup_link in backups_config.items():
             is_active = True
             
-            # Tenta verificar se o link está online
             try:
-                if "t.me/+" in original_link or "joinchat" in original_link:
+                # Normalização: Remove protocolo e espaços para análise
+                clean_link = original_link.replace("https://", "").replace("http://", "").strip()
+                
+                if "joinchat" in clean_link or clean_link.startswith("t.me/+"):
                     # É link de convite privado
-                    if '+' in original_link:
-                        hash_invite = original_link.split('+')[-1]
+                    if '+' in clean_link:
+                        hash_invite = clean_link.split('+')[-1]
                     else:
-                        hash_invite = original_link.split('joinchat/')[-1]
+                        hash_invite = clean_link.split('joinchat/')[-1]
                     
                     try:
                         await client(CheckChatInviteRequest(hash_invite))
@@ -280,44 +281,47 @@ class TeleShare:
                         # Se der erro (InviteHashExpired, InviteHashInvalid), o link caiu
                         is_active = False
                 else:
-                    # É username público (ex: t.me/canal)
-                    # Normalização robusta para extrair username
-                    temp_link = original_link.replace("https://", "").replace("http://", "")
-                    
-                    if "t.me/" in temp_link:
-                        username = temp_link.split("t.me/")[-1].split("/")[0]
-                    elif "telegram.me/" in temp_link:
-                        username = temp_link.split("telegram.me/")[-1].split("/")[0]
+                    # É username público (ex: t.me/canal, telegram.me/bot)
+                    # Extrai apenas o username, ignorando o resto
+                    if "t.me/" in clean_link:
+                        parts = clean_link.split("t.me/")
+                        username = parts[-1].split("/")[0]
+                    elif "telegram.me/" in clean_link:
+                        parts = clean_link.split("telegram.me/")
+                        username = parts[-1].split("/")[0]
                     else:
-                        # Tenta pegar a última parte se não tiver domínios padrão
-                        username = temp_link.split("/")[-1]
-                        
+                        # Tenta pegar a primeira parte se não tiver domínio explícito
+                        username = clean_link.split("/")[0]
+
                     # Remove query params (?start=...)
                     username = username.split('?')[0]
                     
                     try:
-                        # CORREÇÃO CRÍTICA: ResolveUsernameRequest força a checagem na API
-                        # ignorando o cache local do cliente.
+                        # ResolveUsernameRequest força a checagem na API
                         await client(ResolveUsernameRequest(username))
-                    except (ValueError, Exception):
-                        # Se der erro (UsernameInvalid, etc), o link caiu
+                    except (ValueError, Exception) as e:
+                        logger.warning(f"Link {original_link} (user: {username}) falhou na checagem: {e}")
                         is_active = False
+                        
             except Exception as e:
-                logger.warning(f"Erro genérico ao verificar link {original_link}: {e}. Assumindo inativo por segurança.")
+                logger.warning(f"Erro genérico ao verificar link {original_link}: {e}. Assumindo inativo.")
                 is_active = False
 
-            # Se caiu, faz a substituição (SWAP)
             if not is_active:
                 logger.info(f"🚨 Link CAIU: {original_link}. Substituindo por: {backup_link}")
                 
                 # 1. Substitui no texto cru
                 if new_text:
+                    # Tenta substituir o link COMPLETO (ex: https://t.me/...)
                     new_text = new_text.replace(original_link, backup_link)
+                    
+                    # Tenta substituir TAMBÉM a versão sem protocolo (ex: t.me/...)
+                    simple_link = original_link.replace("https://", "").replace("http://", "")
+                    new_text = new_text.replace(simple_link, backup_link)
                 
                 # 2. Substitui nos Hyperlinks (TextUrl)
                 if new_entities:
                     for ent in new_entities:
-                        # Verifica se é um TextUrl e se o URL bate com o original
                         if hasattr(ent, 'url') and ent.url == original_link:
                             ent.url = backup_link
         
@@ -370,10 +374,8 @@ class TeleShare:
                             last_sent = msg["last_sent"]
                             sent_today = False
                             if last_sent:
-                                # Correção Crítica: Forçar last_sent a ser UTC-aware se não for
                                 if last_sent.tzinfo is None:
                                     last_sent = last_sent.replace(tzinfo=timezone.utc)
-                                
                                 last_sent_rondonia = last_sent.astimezone(rondonia_tz)
                                 sent_today = (now_rondonia.date() == last_sent_rondonia.date())
                             
@@ -381,23 +383,19 @@ class TeleShare:
                                 should_send = True
 
                     if should_send:
-                        # Recupera dados da mensagem
                         message_data = msg["message_data"]
                         original_text = message_data.get("text", "") or ""
                         json_entities = message_data.get("entities", [])
                         
-                        # 1. Processamento Inicial (Links [[...]] + Emojis + Formatação)
                         final_text, final_entities = self.process_text_and_entities(original_text, json_entities)
                         
-                        # 2. INTEGRAÇÃO DA VERIFICAÇÃO DE LINKS (BACKUP)
-                        # Verifica backups antes de enviar
+                        # INTEGRAÇÃO DA VERIFICAÇÃO DE LINKS
                         backups = message_data.get('backups', {})
                         if backups:
                             final_text, final_entities = await self.verify_and_swap_links(
                                 client, final_text, final_entities, backups
                             )
 
-                        # 3. Retrocompatibilidade com botões antigos (lista 'buttons')
                         raw_buttons = message_data.get("buttons", [])
                         if raw_buttons:
                             for btn in raw_buttons:
@@ -415,20 +413,14 @@ class TeleShare:
                             
                             for dest_id in redirection["destinations"]:
                                 try:
-                                    # 4. Envio (SEM parse_mode='md')
                                     if message_data.get("media"):
                                         media_list = message_data["media"]
                                         files_to_send = []
                                         
-                                        # Processar cada item da lista de mídia
                                         for item in media_list:
-                                            # Nova Lógica: Tentar buscar a mensagem original (Refresh Token)
                                             file_to_send_item = None
-                                            
-                                            # Se tivermos as coordenadas da mensagem original salvas
                                             if isinstance(item, dict) and item.get("saved_source_chat") and item.get("saved_source_id"):
                                                 try:
-                                                    # Busca a mensagem fresca direto do Telegram
                                                     fresh_msg = await client.get_messages(
                                                         int(item["saved_source_chat"]), 
                                                         ids=int(item["saved_source_id"])
@@ -439,12 +431,9 @@ class TeleShare:
                                                 except Exception as e_fetch:
                                                     logger.error(f"Falha ao buscar mídia original para refresh: {e_fetch}")
 
-                                            # Se não conseguiu buscar a fresca (ou não tem source salvo), tenta usar o JSON antigo (Backup/Legacy)
                                             if not file_to_send_item and isinstance(item, dict) and item.get("type") == "cloud_ref":
                                                 try:
                                                     file_ref = base64.b64decode(item["file_reference"])
-                                                    
-                                                    # RECONSTRUÇÃO DOS ATRIBUTOS
                                                     attributes = []
                                                     for attr in item.get("attributes", []):
                                                         if attr["type"] == "video":
@@ -477,7 +466,6 @@ class TeleShare:
                                                 except Exception as e:
                                                     logger.error(f"Erro ao reconstruir Cloud Media antigo: {e}")
                                             
-                                            # Lógica para arquivos locais
                                             elif isinstance(item, str):
                                                 if os.path.exists(item):
                                                     file_to_send_item = item
@@ -489,11 +477,10 @@ class TeleShare:
 
                                         if not files_to_send:
                                             logger.error(f"Nenhuma mídia válida encontrada para envio no ID {msg_id}")
-                                            continue # Pula se não tiver mídia válida
+                                            continue 
 
                                         file_to_send = files_to_send if len(files_to_send) > 1 else files_to_send[0]
                                         
-                                        # Passa os atributos se for vídeo único e usando método antigo
                                         send_kwargs = {
                                             "file": file_to_send,
                                             "caption": final_text,
@@ -511,7 +498,7 @@ class TeleShare:
                                         await client.send_message(
                                             int(dest_id),
                                             final_text,
-                                            formatting_entities=final_entities, # Entidades Manuais
+                                            formatting_entities=final_entities, 
                                             link_preview=True,
                                             parse_mode=None
                                         )
