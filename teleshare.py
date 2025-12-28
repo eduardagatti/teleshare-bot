@@ -13,6 +13,7 @@ from handlers.messages import setup_message_handlers
 from handlers.commands import setup_command_handlers
 from session_storage import SessionStorage
 from dateutil.tz import gettz
+
 # Importação das Entidades do Telethon e Funções de Checagem
 from telethon.tl.types import (
     MessageEntityBold, MessageEntityItalic, MessageEntityStrike, 
@@ -24,6 +25,7 @@ from telethon.tl.types import (
     DocumentAttributeVideo, DocumentAttributeAudio
 )
 from telethon.tl.functions.messages import CheckChatInviteRequest
+from telethon.tl.functions.contacts import ResolveUsernameRequest # Importação essencial para checagem real
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +100,31 @@ class TeleShare:
         return False
 
     async def start_all_clients(self):
-        phone_numbers = list(self.storage.redirections.keys())
+        # Restaura redirecionamentos do banco antes de iniciar
+        logger.info("Restaurando redirecionamentos do PostgreSQL...")
+        db_redirections = self.session_storage.restore_redirections()
+        if db_redirections:
+            self.storage.redirections = db_redirections
+            self.storage.save_redirections()
+
+        # Pega telefones do arquivo JSON local (que foi atualizado pelo banco) e do banco de sessões
+        # para garantir que todos os clientes salvos sejam iniciados
+        local_phones = list(self.storage.redirections.keys())
+        
+        # Busca telefones salvos no banco de dados para garantir cobertura total
+        try:
+            conn = self.session_storage.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT phone_number FROM telethon_sessions")
+            db_phones = [row[0] for row in cursor.fetchall()]
+            conn.close()
+        except Exception as e:
+            logger.error(f"Erro ao buscar telefones do banco: {e}")
+            db_phones = []
+
+        # Une as listas removendo duplicatas
+        phone_numbers = list(set(local_phones + db_phones))
+        
         max_concurrent = 10
         for phone in phone_numbers:
             if len(self.clients) >= max_concurrent:
@@ -164,7 +190,7 @@ class TeleShare:
                 except Exception as e:
                     logger.error(f"Erro ao reconstruir entidade {ent.get('type')}: {e}")
 
-        # 2. Substituição de Links com Cálculo UTF-16
+        # 2. Substituição de Links com Cálculo UTF-16 (para botões [[texto|url]])
         pattern = r'\[\[(.*?)\|(.*?)\]\]'
         matches = list(re.finditer(pattern, text))
         
@@ -185,7 +211,7 @@ class TeleShare:
             # Substituição no Texto
             final_text = final_text[:start_py] + display_text + final_text[end_py:]
             
-            # --- CÁLCULO DE OFFSETS EM UTF-16 (A CORREÇÃO CRUCIAL) ---
+            # --- CÁLCULO DE OFFSETS EM UTF-16 ---
             
             # Posição inicial do link em UTF-16 (baseado no texto ATUAL antes da troca)
             start_utf16 = self.len_utf16(final_text[:start_py])
@@ -219,18 +245,19 @@ class TeleShare:
         final_entities = [e for e in final_entities if e.length > 0]
         
         return final_text, final_entities
-    
-    # --- VERIFICAÇÃO DE LINKS (A "BALA NA AGULHA") ---
+
+    # --- VERIFICAÇÃO DE LINKS (A "BALA NA AGULHA" - NOVO MÉTODO) ---
     async def verify_and_swap_links(self, client, text, entities, backups_config):
         """
         Verifica se os links originais estão ativos. Se não, troca pelo backup.
+        Usa ResolveUsernameRequest para evitar cache e garantir checagem real.
         Retorna (novo_texto, novas_entidades).
         """
         if not backups_config:
             return text, entities
 
         new_text = text
-        # Usamos deepcopy para não alterar a lista original se algo der errado no meio
+        # Deep copy para não alterar a referência original se falhar
         import copy
         new_entities = copy.deepcopy(entities) if entities else []
         
@@ -241,7 +268,6 @@ class TeleShare:
             try:
                 if "t.me/+" in original_link or "joinchat" in original_link:
                     # É link de convite privado
-                    # Tenta extrair o hash
                     if '+' in original_link:
                         hash_invite = original_link.split('+')[-1]
                     else:
@@ -254,12 +280,24 @@ class TeleShare:
                         is_active = False
                 else:
                     # É username público (ex: t.me/canal)
-                    # Extrai o username
+                    # Normalização robusta para extrair username
+                    temp_link = original_link.replace("https://", "").replace("http://", "")
+                    
+                    if "t.me/" in temp_link:
+                        username = temp_link.split("t.me/")[-1].split("/")[0]
+                    elif "telegram.me/" in temp_link:
+                        username = temp_link.split("telegram.me/")[-1].split("/")[0]
+                    else:
+                        # Tenta pegar a última parte se não tiver domínios padrão
+                        username = temp_link.split("/")[-1]
+                        
+                    # Remove query params (?start=...)
+                    username = username.split('?')[0]
+                    
                     try:
-                        username = original_link.split('t.me/')[-1].split('/')[0]
-                        # Remove query params se houver (?start=...)
-                        username = username.split('?')[0]
-                        await client.get_entity(username)
+                        # CORREÇÃO CRÍTICA: ResolveUsernameRequest força a checagem na API
+                        # ignorando o cache local do cliente.
+                        await client(ResolveUsernameRequest(username))
                     except (ValueError, Exception):
                         # Se der erro (UsernameInvalid, etc), o link caiu
                         is_active = False
@@ -271,11 +309,11 @@ class TeleShare:
             if not is_active:
                 logger.info(f"🚨 Link CAIU: {original_link}. Substituindo por: {backup_link}")
                 
-                # 1. Substitui no texto cru
+                # Substitui no texto cru
                 if new_text:
                     new_text = new_text.replace(original_link, backup_link)
                 
-                # 2. Substitui nos Hyperlinks (TextUrl)
+                # Substitui nos Hyperlinks (TextUrl)
                 if new_entities:
                     for ent in new_entities:
                         # Verifica se é um TextUrl e se o URL bate com o original
@@ -292,7 +330,8 @@ class TeleShare:
             try:
                 now_utc = datetime.now(timezone.utc)
                 now_rondonia = now_utc.astimezone(rondonia_tz)
-                scheduled = self.session_storage.get_scheduled_messages()
+                scheduled = self.session_storage.get_scheduled_messages(active_only=True)
+                
                 if len(scheduled) > 0:
                     logger.info(f"Recuperadas {len(scheduled)} mensagens agendadas")
                 
@@ -341,6 +380,33 @@ class TeleShare:
                                 should_send = True
 
                     if should_send:
+                        # Recupera dados da mensagem
+                        message_data = msg["message_data"]
+                        original_text = message_data.get("text", "") or ""
+                        json_entities = message_data.get("entities", [])
+                        
+                        # 1. Processamento Inicial (Links [[...]] + Emojis + Formatação)
+                        final_text, final_entities = self.process_text_and_entities(original_text, json_entities)
+                        
+                        # 2. INTEGRAÇÃO DA VERIFICAÇÃO DE LINKS (BACKUP)
+                        # Verifica backups antes de enviar
+                        backups = message_data.get('backups', {})
+                        if backups:
+                            final_text, final_entities = await self.verify_and_swap_links(
+                                client, final_text, final_entities, backups
+                            )
+
+                        # 3. Retrocompatibilidade com botões antigos (lista 'buttons')
+                        raw_buttons = message_data.get("buttons", [])
+                        if raw_buttons:
+                            for btn in raw_buttons:
+                                btn_text = f"\n\n🔗 {btn['text']}"
+                                start_pos_utf16 = self.len_utf16(final_text)
+                                final_text += btn_text
+                                link_len_utf16 = self.len_utf16(f"🔗 {btn['text']}") - self.len_utf16("🔗 ")
+                                actual_link_start = start_pos_utf16 + self.len_utf16("\n\n🔗 ")
+                                final_entities.append(MessageEntityTextUrl(actual_link_start, self.len_utf16(btn['text']), btn['url']))
+
                         for redir_id in msg["redirection_ids"]:
                             redirection = self.storage.get_redirection(phone, redir_id)
                             if not redirection or not redirection.get("active", True):
@@ -348,25 +414,7 @@ class TeleShare:
                             
                             for dest_id in redirection["destinations"]:
                                 try:
-                                    message_data = msg["message_data"]
-                                    original_text = message_data.get("text", "") or ""
-                                    json_entities = message_data.get("entities", [])
-                                    
-                                    # 1. Processamento Inteligente (Links + Emojis + Formatação)
-                                    final_text, final_entities = self.process_text_and_entities(original_text, json_entities)
-                                    
-                                    # 2. Retrocompatibilidade com botões antigos
-                                    raw_buttons = message_data.get("buttons", [])
-                                    if raw_buttons:
-                                        for btn in raw_buttons:
-                                            btn_text = f"\n\n🔗 {btn['text']}"
-                                            start_pos_utf16 = self.len_utf16(final_text)
-                                            final_text += btn_text
-                                            link_len_utf16 = self.len_utf16(f"🔗 {btn['text']}") - self.len_utf16("🔗 ")
-                                            actual_link_start = start_pos_utf16 + self.len_utf16("\n\n🔗 ")
-                                            final_entities.append(MessageEntityTextUrl(actual_link_start, self.len_utf16(btn['text']), btn['url']))
-
-                                    # 3. Envio (SEM parse_mode='md')
+                                    # 4. Envio (SEM parse_mode='md')
                                     if message_data.get("media"):
                                         media_list = message_data["media"]
                                         files_to_send = []
@@ -445,7 +493,6 @@ class TeleShare:
                                         file_to_send = files_to_send if len(files_to_send) > 1 else files_to_send[0]
                                         
                                         # Passa os atributos se for vídeo único e usando método antigo
-                                        # (Para o método novo 'file_to_send_item', os atributos já vêm com o objeto media)
                                         send_kwargs = {
                                             "file": file_to_send,
                                             "caption": final_text,
@@ -454,7 +501,6 @@ class TeleShare:
                                             "parse_mode": None
                                         }
                                         
-                                        # Só aplicamos attributes manualmente se construímos o objeto manualmente e é um só
                                         if len(files_to_send) == 1 and isinstance(file_to_send, (InputDocument, InputPhoto)) and 'attributes' in locals() and attributes:
                                             send_kwargs["attributes"] = attributes
 
