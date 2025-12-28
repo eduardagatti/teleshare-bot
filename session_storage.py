@@ -452,3 +452,44 @@ class SessionStorage:
         except Exception as e:
             logger.error(f"Erro ao excluir agendamentos por status: {e}")
             return 0
+        
+    # --- NOVO: MÉTODOS DE CONFIGURAÇÃO (PREFERÊNCIAS) ---
+    def get_bot_settings(self, phone):
+        """Retorna as configurações do usuário ou padrões se não existirem."""
+        default_settings = {
+            "sched_sort": "time",   # time | newest | oldest | id
+            "redir_sort": "newest"  # newest | oldest | alpha
+        }
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT settings FROM bot_settings WHERE phone_number = %s", (phone,))
+            row = cursor.fetchone()
+            conn.close()
+            if row:
+                saved = row[0]
+                # Mescla com default para garantir que chaves novas existam
+                return {**default_settings, **saved}
+            return default_settings
+        except Exception as e:
+            logger.error(f"Erro ao ler configs: {e}")
+            return default_settings
+
+    def update_bot_setting(self, phone, key, value):
+        """Atualiza uma configuração específica."""
+        try:
+            current = self.get_bot_settings(phone)
+            current[key] = value
+            
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO bot_settings (phone_number, settings, updated_at) VALUES (%s, %s, NOW()) ON CONFLICT (phone_number) DO UPDATE SET settings = EXCLUDED.settings, updated_at = NOW()",
+                (phone, json.dumps(current))
+            )
+            conn.commit()
+            conn.close()
+            return True
+        except Exception as e:
+            logger.error(f"Erro ao salvar config: {e}")
+            return False
