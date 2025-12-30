@@ -494,19 +494,15 @@ async def setup_command_handlers(client, storage, teleshare):
             if state and state.get("link_groups_queue"):
                 state["link_groups_queue"].pop(0)
             
-            # CORREÇÃO (TypeError resolvido):
-            # 1. Altera o dado no update original para simular o clique no "Início do Wizard"
+            # CORREÇÃO DEFINITIVA (Sem acessar atributos privados inexistentes):
+            # 1. Altera o dado no update original para simular o clique
             event.original_update.data = b"sched_imp_wiz_start"
             
-            # 2. Cria o novo evento APENAS com o update (sem passar o cliente aqui)
+            # 2. Cria o novo evento com o update modificado
             new_event = events.CallbackQuery(event.original_update)
             
-            # 3. Anexa o cliente manualmente (essencial para o .edit() funcionar)
+            # 3. Apenas reconecta o cliente (isso é suficiente para o .edit() funcionar)
             new_event._client = event.client
-            
-            # Opcional: Copia o sender_id e chat para garantir (embora o update já tenha)
-            new_event._sender_id = event.sender_id
-            new_event._chat_peer = event.chat_peer
             
             await callback_handler(new_event)
 
