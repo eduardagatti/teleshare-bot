@@ -454,20 +454,33 @@ async def setup_command_handlers(client, storage, teleshare):
             ]
             await event.edit(txt, buttons=btns)
 
-        # --- WIZARD: INÍCIO/PRÓXIMO ---
+        # --- WIZARD: INÍCIO/PRÓXIMO (VERSÃO UNIFICADA E SEM RECURSÃO) ---
         elif data == "sched_imp_wiz_start":
             state = user_states.get(user_id)
+            if not state: return
             
-            # BLINDAGEM: Se não tiver estado ou a fila estiver vazia, vai para o Resumo
-            if not state or not state.get("link_groups_queue"):
-                # Simula o clique no botão de resumo
-                event._data = b"sched_imp_summ"
-                await callback_handler(event)
+            # Se a fila estiver vazia, renderiza o resumo diretamente
+            if not state.get("link_groups_queue"):
+                reps = state.get("replacements", {})
+                count = len(state.get("msgs_to_copy", []))
+                status = "🟢 Ativas" if state.get("import_active_status") else "⏸️ Pausadas"
+                rep_text = "Nenhuma substituição." if not reps else "\n".join([f"`{k}` ➔ `{v}`" for k, v in reps.items()])
+                
+                await event.edit(
+                    f"📝 **Resumo da Importação**\n\n"
+                    f"📦 **{count} Mensagens** serão copiadas.\n"
+                    f"⚙️ Status Inicial: **{status}**\n"
+                    f"🔄 **Substituições:**\n{rep_text}\n\n"
+                    "Confirmar operação?",
+                    buttons=[
+                        [Button.inline("✅ Confirmar e Copiar", b"sched_imp_do")],
+                        [Button.inline("❌ Cancelar", f"sched_group:{state['target_rid']}".encode())]
+                    ]
+                )
                 return
             
-            # Agora é seguro acessar o índice [0]
+            # Se ainda houver links, mostra o próximo
             link, count = state["link_groups_queue"][0]
-            
             await event.edit(
                 f"🔗 **Link Encontrado**\n\n"
                 f"`{link}`\n\n"
@@ -479,37 +492,26 @@ async def setup_command_handlers(client, storage, teleshare):
                 ]
             )
 
-        # --- WIZARD: INÍCIO/PRÓXIMO - TAMBÉM CORRIGIDO ---
-        elif data == "sched_imp_wiz_start":
+        # --- WIZARD: SIM (SUBSTITUIR) - CORRIGIDO ---
+        elif data == "sched_imp_yes":
             state = user_states.get(user_id)
-            
-            # Removida a recursão aqui também para evitar travamentos
-            if not state or not state.get("link_groups_queue"):
-                # Caso a fila esteja vazia por algum motivo, vai pro resumo direto
-                reps = state.get("replacements", {})
-                count = len(state.get("msgs_to_copy", []))
-                status = "🟢 Ativas" if state.get("import_active_status") else "⏸️ Pausadas"
-                rep_text = "Nenhuma substituição." if not reps else "\n".join([f"`{k}` ➔ `{v}`" for k, v in reps.items()])
-                
-                await event.edit(
-                    f"📝 **Resumo da Importação**\n\n"
-                    f"📦 **{count} Mensagens** serão copiadas.\n"
-                    f"🔄 **Substituições:**\n{rep_text}\n\n"
-                    "Confirmar?",
-                    buttons=[[Button.inline("✅ Confirmar", b"sched_imp_do")], [Button.inline("❌ Cancelar", b"menu_sched")]]
-                )
+            if not state: return
+
+            # Verifica se há link para editar sem usar recursão
+            if not state.get("link_groups_queue"):
+                # Se por erro chegar aqui sem fila, apenas encerra o wizard
+                await event.answer("Nenhum link pendente.", alert=True)
                 return
-            
+
             link, count = state["link_groups_queue"][0]
+            state["state"] = "waiting_import_link_replacement"
+            state["current_link_edit"] = link
+            
             await event.edit(
-                f"🔗 **Link Encontrado**\n\n"
-                f"`{link}`\n\n"
-                f"Presente em **{count}** mensagens.\n"
-                "Deseja substituí-lo nessas cópias?",
-                buttons=[
-                    [Button.inline("✏️ Sim", b"sched_imp_yes"), Button.inline("⏩ Não", b"sched_imp_no")],
-                    [Button.inline("❌ Cancelar Tudo", f"sched_group:{state['target_rid']}".encode())]
-                ]
+                f"✏️ **Substituição de Link**\n\n"
+                f"Velho: `{link}`\n\n"
+                "Envie agora o **NOVO LINK** para usar no lugar dele.",
+                buttons=[[Button.inline("🔙 Voltar", b"sched_imp_wiz_start")]]
             )
 
         # --- WIZARD: NÃO (PULAR) - CORRIGIDO ---
