@@ -223,7 +223,7 @@ def apply_replacements(message_data, replacements):
 
 async def setup_command_handlers(client, storage, teleshare):
 
-    # --- FUNÇÃO AUXILIAR PARA RENDERIZAR GRUPO (COM ORDENAÇÃO) ---
+    # --- FUNÇÃO AUXILIAR PARA RENDERIZAR GRUPO (COM BOTÃO MOVIDO) ---
     async def render_group_view(event, phone, target_rid):
         """Função auxiliar para renderizar/atualizar a lista de agendamentos de um grupo."""
         scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
@@ -231,12 +231,11 @@ async def setup_command_handlers(client, storage, teleshare):
         
         # Carregar Preferências
         settings = teleshare.session_storage.get_bot_settings(phone)
-        sort_mode = settings.get('sched_sort', 'time') # time, newest, oldest, id
+        sort_mode = settings.get('sched_sort', 'time') 
 
         # Lógica de Ordenação
         if sort_mode == 'time':
             def sort_key(m):
-                # Tupla (tipo, valor). 0=daily, 1=once
                 if m.get('schedule_type') == 'daily':
                     t = m.get('daily_time')
                     if not t: return (0, time(0,0))
@@ -247,14 +246,11 @@ async def setup_command_handlers(client, storage, teleshare):
                     if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
                     return (1, dt)
             msgs_in_group.sort(key=sort_key)
-        
-        elif sort_mode == 'newest': # Mais recente (ID maior) primeiro
+        elif sort_mode == 'newest':
             msgs_in_group.sort(key=lambda m: m['id'], reverse=True)
-        
-        elif sort_mode == 'oldest': # Mais antigo (ID menor) primeiro
+        elif sort_mode == 'oldest':
             msgs_in_group.sort(key=lambda m: m['id'])
-            
-        elif sort_mode == 'id': # Por ID crescente
+        elif sort_mode == 'id': 
             msgs_in_group.sort(key=lambda m: m['id'])
 
         # Contagem
@@ -262,20 +258,17 @@ async def setup_command_handlers(client, storage, teleshare):
         count_paused = sum(1 for m in msgs_in_group if not m['active'])
 
         btns = []
-        # --- BOTÃO NOVO DE IMPORTAÇÃO ---
-        btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
-        # --------------------------------
+        # [REMOVIDO DAQUI: O botão de importação ficava aqui no topo]
 
         if not msgs_in_group:
-            # Se vazio, mostra só o botão de importar e voltar
+            # Se vazio, mostra o botão de importar e voltar
+            btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
             btns.append([Button.inline("🔙 Voltar", b"sched_list")])
             await event.edit(f"📭 **{target_rid} está vazio.**\nImporte mensagens de outro sistema para começar:", buttons=btns)
             return
 
         for msg in msgs_in_group:
             icon = "🟢" if msg['active'] else "⏸️"
-            
-            # Lógica de Label baseada na configuração
             if sort_mode == 'id':
                 label = f"{icon} ID: {msg['id']}"
             else:
@@ -289,22 +282,24 @@ async def setup_command_handlers(client, storage, teleshare):
             Button.inline("⛔ Pausar Todos", f"set_group_active:{target_rid}:0".encode())
         ])
 
-        # Botões condicionais (Só aparecem se houver mix)
         if count_active > 0 and count_paused > 0:
             btns.append([
                 Button.inline("🗑️ Só Ativas", f"del_status_conf:{target_rid}:1".encode()),
                 Button.inline("🗑️ Só Pausadas", f"del_status_conf:{target_rid}:0".encode())
             ])
 
+        # --- MOVIDO PARA CÁ (ACIMA DO EXCLUIR TODOS) ---
+        btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
+        # -----------------------------------------------
+
         btns.append([Button.inline("🗑️ Excluir Todos", f"del_group_conf:{target_rid}".encode())])
         btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
         
-        # Exibe o modo atual no título para feedback
         sort_names = {'time': 'Horário', 'newest': 'Recente', 'oldest': 'Antigo', 'id': 'ID'}
         current_sort_name = sort_names.get(sort_mode, 'Horário')
         
         await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n⚡ Ordenação: **{current_sort_name}**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
-    
+        
     # --- HELPER: MENU DE CONFIGURAÇÃO DE AGENDAMENTOS ---
     async def render_sched_settings(event, phone):
         settings = teleshare.session_storage.get_bot_settings(phone)
