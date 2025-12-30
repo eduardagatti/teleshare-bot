@@ -299,7 +299,7 @@ async def setup_command_handlers(client, storage, teleshare):
         current_sort_name = sort_names.get(sort_mode, 'Horário')
         
         await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n⚡ Ordenação: **{current_sort_name}**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
-        
+
     # --- HELPER: MENU DE CONFIGURAÇÃO DE AGENDAMENTOS ---
     async def render_sched_settings(event, phone):
         settings = teleshare.session_storage.get_bot_settings(phone)
@@ -1748,12 +1748,29 @@ async def setup_command_handlers(client, storage, teleshare):
                 await event.respond("Cancelado.", buttons=get_main_menu())
                 return
             
-            new_link = message.strip()
-            # Validação básica
-            if "t.me/" not in new_link and "telegram.me/" not in new_link:
-                 await event.respond("⚠️ Isso não parece um link do Telegram válido. Envie novamente ou `/cancel`.")
+            raw_new = message.strip()
+            
+            # 1. Validação (Aceita t.me, telegram.me OU @)
+            is_link = "t.me/" in raw_new or "telegram.me/" in raw_new
+            is_mention = raw_new.startswith("@")
+            
+            if not is_link and not is_mention:
+                 await event.respond("⚠️ Inválido. Envie um link (t.me/...) ou um usuário (@usuario).")
                  return
             
+            # 2. Prepara versões (Texto Visual vs URL Funcional)
+            new_text_val = raw_new # O que vai aparecer escrito no texto
+            
+            # O que vai dentro de botões/hyperlinks (precisa ser URL completa)
+            if is_mention:
+                # Converte @usuario -> https://t.me/usuario para botões funcionarem
+                new_url_val = f"https://t.me/{raw_new[1:]}"
+            else:
+                if not raw_new.startswith("http"):
+                    new_url_val = "https://" + raw_new
+                else:
+                    new_url_val = raw_new
+
             phone = state["phone"]
             sid = state["edit_id"]
             old_link = state["old_link_value"]
@@ -1768,41 +1785,60 @@ async def setup_command_handlers(client, storage, teleshare):
             
             msg_data = target["message_data"]
             
-            # --- SUBSTITUIÇÃO INTELIGENTE ---
-            # 1. No Texto
+            # --- SUBSTITUIÇÃO INTELIGENTE V2 ---
+            
+            # A. No Texto Visível (Usa o formato que o usuário mandou, ex: @novo)
             if "text" in msg_data and msg_data["text"]:
-                msg_data["text"] = msg_data["text"].replace(old_link, new_link)
-                # Tenta versão sem https também se o old_link tiver
+                # Substitui URL completa antiga
+                msg_data["text"] = msg_data["text"].replace(old_link, new_text_val)
+                
+                # Substitui versão curta antiga (t.me/...)
                 simple_old = old_link.replace("https://", "").replace("http://", "")
-                msg_data["text"] = msg_data["text"].replace(simple_old, new_link)
+                msg_data["text"] = msg_data["text"].replace(simple_old, new_text_val)
+                
+                # Substitui versão mention antiga (se o link antigo era um perfil)
+                if old_link.startswith("https://t.me/"):
+                    possible_mention = "@" + old_link.split("t.me/")[-1].strip("/")
+                    msg_data["text"] = msg_data["text"].replace(possible_mention, new_text_val)
+                elif old_link.startswith("@"):
+                     msg_data["text"] = msg_data["text"].replace(old_link, new_text_val)
 
-            # 2. Nas Entidades (Links escondidos)
+            # B. Nas Entidades (Hyperlinks) e Botões (Usa a versão URL: https://t.me/novo)
             if "entities" in msg_data:
                 for ent in msg_data["entities"]:
                     if ent.get("type") == "MessageEntityTextUrl":
                         if ent.get("url") == old_link:
-                            ent["url"] = new_link
+                            ent["url"] = new_url_val
             
-            # 3. Nos Botões
             if "buttons" in msg_data:
                 for btn in msg_data["buttons"]:
                     if btn.get("url") == old_link:
-                        btn["url"] = new_link
+                        btn["url"] = new_url_val
             
-            # 4. Nos Backups (Se o link mudou, a chave do backup deve mudar ou ser removida?)
-            # Vamos remover o backup antigo se existir, pois o link principal mudou
+            # C. Limpeza de Backups Antigos (já que o link principal mudou)
             backups = msg_data.get("backups", {})
-            normalized_old = old_link
-            if not normalized_old.startswith('http'): normalized_old = 'https://' + normalized_old
+            # Normaliza chaves para remover
+            keys_to_remove = []
+            check_olds = [old_link, old_link.replace("https://", "").replace("http://", "")]
+            if old_link.startswith("https://t.me/"): check_olds.append("@" + old_link.split("t.me/")[-1])
             
-            if normalized_old in backups:
-                del backups[normalized_old]
-                # Opcional: Avisar que o backup foi removido
+            for key in backups.keys():
+                # Remove se a chave do backup bater com o link antigo (normalizado)
+                norm_key = key
+                if not norm_key.startswith("http") and not norm_key.startswith("@"): norm_key = "https://" + norm_key
+                
+                for co in check_olds:
+                    norm_old = co
+                    if not norm_old.startswith("http") and not norm_old.startswith("@"): norm_old = "https://" + norm_old
+                    if norm_key == norm_old:
+                        keys_to_remove.append(key)
+            
+            for k in keys_to_remove: del backups[k]
             msg_data["backups"] = backups
 
             state["teleshare"].session_storage.update_scheduled_message_data(sid, msg_data)
             
-            await event.respond(f"✅ Link atualizado com sucesso!\n`{old_link}` -> `{new_link}`", buttons=get_main_menu())
+            await event.respond(f"✅ Link atualizado com sucesso!\n`{old_link}` -> `{new_text_val}`", buttons=get_main_menu())
             del user_states[user_id]
             return
 
