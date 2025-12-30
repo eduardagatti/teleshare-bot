@@ -494,9 +494,14 @@ async def setup_command_handlers(client, storage, teleshare):
             if state and state.get("link_groups_queue"):
                 state["link_groups_queue"].pop(0)
             
-            # CORREÇÃO: Cria o evento com o cliente injetado para que o .edit() funcione no próximo passo
-            new_event = events.CallbackQuery(event.original_update, data=b"sched_imp_wiz_start")
-            new_event._client = event.client 
+            # CORREÇÃO DEFINITIVA:
+            # 1. Altera o dado no update original para simular o clique no "Início do Wizard"
+            event.original_update.data = b"sched_imp_wiz_start"
+            
+            # 2. Recria o evento passando o cliente original (event.client)
+            # Isso garante que funções como .edit() e .answer() funcionem
+            new_event = events.CallbackQuery(event.original_update, event.client)
+            
             await callback_handler(new_event)
 
         elif data == "sched_imp_summ":
