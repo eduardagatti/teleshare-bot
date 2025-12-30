@@ -90,26 +90,38 @@ def deserialize_entities(entities_data):
             
     return entities
 
-# --- EXTRATOR DE LINKS ÚNICOS (CORRIGIDO E BLINDADO V2) ---
+# --- EXTRATOR DE LINKS ÚNICOS (CORRIGIDO E BLINDADO V4 - COM SUPORTE A @) ---
 def get_unique_links(msg_data):
-    """Retorna uma lista de strings com todos os URLs únicos encontrados na mensagem."""
+    """Retorna uma lista de strings com todos os URLs e @Mentions únicos encontrados."""
     found_links = set()
     text = msg_data.get('text', '')
     entities = msg_data.get('entities', [])
     
-    # 1. Links em Entidades
+    # 1. Links em Entidades (Hyperlinks escondidos)
     for ent in entities:
         if ent.get('type') == 'MessageEntityTextUrl':
             if ent.get('url'): found_links.add(ent['url'])
             
-    # 2. Links no Texto Cru (REGEX INTELIGENTE V2)
-    url_pattern = r'(https?://[a-zA-Z0-9\-\._~:/?#\[\]@!$&\'()*+,;=%]+)|((?:t|telegram)\.me/[a-zA-Z0-9_+\-]+(?:[?=&][a-zA-Z0-9_+\-%]+)?)'
+    # 2. Links no Texto (REGEX UNIFICADA + @MENTIONS)
+    # Captura:
+    # (1) URLs http/https
+    # (2) Links curtos t.me/telegram.me (com suporte a pastas e convites +)
+    # (3) Mentions (@usuario) - Regra do Telegram: letra no inicio, min 5 chars
+    url_pattern = r'(https?://[a-zA-Z0-9\-\._~:/?#\[\]@!$&\'()*+,;=%]+)|((?:t|telegram)\.me/[a-zA-Z0-9\-\._~:/?#\[\]@!$&\'()*+,;=%]+)|(@[a-zA-Z][a-zA-Z0-9_]{4,31})'
     
     for match in re.finditer(url_pattern, text):
         link = match.group(0)
+        
+        # Se for @mention, adiciona direto (sem https) e segue
+        if link.startswith('@'):
+            found_links.add(link)
+            continue
+
+        # Limpeza de pontuação final para URLs
         while link and link[-1] in {'.', ',', ')', ']', '!', '?'}:
             link = link[:-1]
 
+        # Padroniza links t.me com https (só se não for @)
         if link.startswith('t.me/') or link.startswith('telegram.me/'):
             if not link.startswith('http'):
                 link = 'https://' + link
@@ -118,11 +130,12 @@ def get_unique_links(msg_data):
         
     return sorted(list(found_links))
 
-# --- DETECTOR DE LINKS TELEGRAM ---
+# --- DETECTOR DE LINKS TELEGRAM (ATUALIZADO) ---
 def get_telegram_links(msg_data):
-    """Filtra apenas links que parecem ser do Telegram (t.me)."""
+    """Filtra apenas links do Telegram (t.me) E @mentions."""
     all_links = get_unique_links(msg_data)
-    tg_links = [l for l in all_links if "t.me/" in l or "telegram.me/" in l]
+    # Agora aceita t.me, telegram.me OU strings começando com @
+    tg_links = [l for l in all_links if "t.me/" in l or "telegram.me/" in l or l.startswith("@")]
     return tg_links
 
 # --- GERADORES DE INTERFACE (MENUS) ---
@@ -483,8 +496,13 @@ async def setup_command_handlers(client, storage, teleshare):
         elif data == "sched_imp_no":
             state = user_states.get(user_id)
             # Remove o atual da fila e segue
-            state["link_groups_queue"].pop(0)
-            await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_imp_wiz_start"))
+            if state and state.get("link_groups_queue"):
+                state["link_groups_queue"].pop(0)
+            
+            # CORREÇÃO: Cria o evento com o cliente injetado para que o .edit() funcione no próximo passo
+            new_event = events.CallbackQuery(event.original_update, data=b"sched_imp_wiz_start")
+            new_event._client = event.client 
+            await callback_handler(new_event)
 
         elif data == "sched_imp_summ":
             state = user_states.get(user_id)
@@ -1705,13 +1723,21 @@ async def setup_command_handlers(client, storage, teleshare):
                 else:
                     await event.respond("⚠️ Nenhuma reserva existia para este link.")
             else:
-                # Validação básica
-                if "t.me/" not in message and "telegram.me/" not in message:
-                    await event.respond("❌ Link inválido. Envie um link válido do Telegram ou `/cancel`.")
+                # VALIDAÇÃO ATUALIZADA
+                new_val = message.strip()
+                is_link = "t.me/" in new_val or "telegram.me/" in new_val
+                is_mention = new_val.startswith("@")
+
+                if not is_link and not is_mention:
+                    await event.respond("❌ Inválido. Envie um link válido do Telegram (t.me/...) ou um @usuario.")
                     return
                 
-                backups[key] = message.strip()
-                await event.respond(f"✅ Reserva salva: `{message.strip()}`")
+                # PADRONIZAÇÃO AUTOMÁTICA
+                if is_link and not new_val.startswith("http"):
+                    new_val = "https://" + new_val
+                
+                backups[key] = new_val
+                await event.respond(f"✅ Reserva salva: `{new_val}`")
 
             msg_data["backups"] = backups
             state["teleshare"].session_storage.update_scheduled_message_data(sid, msg_data)
@@ -1908,14 +1934,25 @@ async def setup_command_handlers(client, storage, teleshare):
             current_link = state["detected_links_queue"][0]
             if message.lower() != "/skip":
                 backup_link = message.strip()
-                if "t.me/" not in backup_link and "telegram.me/" not in backup_link:
-                     await event.respond("⚠️ Isso não parece um link do Telegram válido. Envie novamente ou `/skip`.")
+                
+                # VALIDAÇÃO ATUALIZADA: Aceita t.me, telegram.me OU @usuario
+                is_link = "t.me/" in backup_link or "telegram.me/" in backup_link
+                is_mention = backup_link.startswith("@")
+                
+                if not is_link and not is_mention:
+                     await event.respond("⚠️ Formato inválido. Envie um link (t.me/...) ou um usuário (@usuario). Tente novamente ou use `/skip`.")
                      return
+
+                # PADRONIZAÇÃO: Se for link curto (t.me/...), adiciona https://
+                if is_link and not backup_link.startswith("http"):
+                    backup_link = "https://" + backup_link
+                
                 normalized_key = current_link
-                if not normalized_key.startswith('http'):
+                if not normalized_key.startswith('http') and not normalized_key.startswith('@'):
                     normalized_key = 'https://' + normalized_key
+                    
                 state["backups_configured"][normalized_key] = backup_link
-                await event.respond("✅ Backup salvo!")
+                await event.respond(f"✅ Backup definido: `{backup_link}`")
 
             state["detected_links_queue"].pop(0)
             if state["detected_links_queue"]:
