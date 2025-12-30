@@ -254,18 +254,24 @@ async def setup_message_handlers(client, storage, is_bot=False):
             if sender_id in user_states:
                 state = user_states[sender_id]
                 
-                # --- FLUXO DE CORREÇÃO DE LINK RESERVA ---
+                # --- FLUXO DE CORREÇÃO DE LINK RESERVA (CORRIGIDO V2) ---
                 if state.get('state') == 'AWAITING_NEW_BACKUP_LINK_FIX':
                     text = event.message.message.strip()
                     target_msg_id = state.get('target_msg_id')
                     teleshare = state.get('teleshare') 
                     
-                    # Validação simples de link
-                    if not text.startswith(('http://', 'https://', 't.me/')):
-                        await event.respond("❌ Link inválido. Envie um link válido (ex: https://t.me/...). Tente novamente.")
-                        raise events.StopPropagation # Impede outros handlers
+                    # 1. Validação de Entrada: Aceita Link (t.me) OU Mention (@)
+                    is_link = "t.me/" in text or "telegram.me/" in text
+                    is_mention = text.startswith("@")
+
+                    if not is_link and not is_mention:
+                        await event.respond("❌ Formato inválido. Envie um link válido (t.me/...) ou um @usuario. Tente novamente.")
+                        raise events.StopPropagation # Permite tentar de novo sem perder o estado
 
                     new_backup_link = text
+                    # Padroniza links para https
+                    if is_link and not new_backup_link.startswith("http"):
+                        new_backup_link = "https://" + new_backup_link
                     
                     try:
                         # Recupera a mensagem alvo
@@ -274,17 +280,32 @@ async def setup_message_handlers(client, storage, is_bot=False):
                         
                         if not target_msg:
                             await event.respond("❌ A mensagem agendada original não foi encontrada.")
-                            del user_states[sender_id]
-                            raise events.StopPropagation
+                            if sender_id in user_states: del user_states[sender_id]
+                            return
 
                         phone = target_msg['phone_number']
                         msg_data = target_msg['message_data']
                         msg_text = msg_data.get('text', '')
                         
-                        # Lógica para identificar Links Principais na mensagem
-                        regex = r'(https?://t\.me/[^\s]+|t\.me/[^\s]+)'
-                        found_links = re.findall(regex, msg_text)
+                        # 2. REGEX ATUALIZADA: Encontra Links E @Mentions na mensagem original
+                        # (Essencial para substituir o @bot que caiu)
+                        regex = r'(https?://[a-zA-Z0-9\-\._~:/?#\[\]@!$&\'()*+,;=%]+)|((?:t|telegram)\.me/[a-zA-Z0-9\-\._~:/?#\[\]@!$&\'()*+,;=%]+)|(@[a-zA-Z][a-zA-Z0-9_]{4,31})'
                         
+                        found_links = []
+                        for match in re.finditer(regex, msg_text):
+                            link = match.group(0)
+                            if link.startswith('@'):
+                                found_links.append(link)
+                            else:
+                                # Limpeza de pontuação
+                                while link and link[-1] in {'.', ',', ')', ']', '!', '?'}:
+                                    link = link[:-1]
+                                # Padronização
+                                if link.startswith('t.me/') or link.startswith('telegram.me/'):
+                                    if not link.startswith('http'): link = 'https://' + link
+                                found_links.append(link)
+                        
+                        # Adiciona links de botões, se houver
                         if msg_data.get('buttons'):
                             for btn in msg_data['buttons']:
                                 if 'url' in btn: found_links.append(btn['url'])
@@ -292,13 +313,13 @@ async def setup_message_handlers(client, storage, is_bot=False):
                         unique_links = list(set(found_links))
                         
                         if not unique_links:
-                            await event.respond("⚠️ Não encontrei nenhum link na mensagem original para associar este reserva. Cancelado.")
-                            del user_states[sender_id]
-                            raise events.StopPropagation
-                        
+                            await event.respond("⚠️ Não encontrei nenhum link ou @mention na mensagem original para associar este reserva. Cancelado.")
+                            if sender_id in user_states: del user_states[sender_id]
+                            return # Encerra limpo
+
                         count_updated = 0
                         
-                        # Atualiza TODAS as mensagens desse usuário que contenham esses links
+                        # Atualiza TODAS as mensagens desse usuário que contenham esses links/mentions
                         all_user_msgs = teleshare.session_storage.get_scheduled_messages(phone_number=phone, active_only=True)
                         
                         for msg in all_user_msgs:
@@ -307,18 +328,22 @@ async def setup_message_handlers(client, storage, is_bot=False):
                             m_backups = m_data.get('backups', {})
                             modified = False
                             
-                            # Verifica se a mensagem tem algum dos links identificados
                             for main_link in unique_links:
-                                simple_main = main_link.replace("https://", "").replace("http://", "")
+                                # Cria variantes para garantir match (com/sem https)
+                                variants = [main_link]
+                                if main_link.startswith('https://'): variants.append(main_link.replace('https://', ''))
+                                if main_link.startswith('http://'): variants.append(main_link.replace('http://', ''))
                                 
-                                has_link = (main_link in m_text or simple_main in m_text)
+                                # Verifica presença no texto ou botões
+                                has_link = any(v in m_text for v in variants)
                                 if not has_link and m_data.get('buttons'):
                                     for b in m_data['buttons']:
-                                        if b.get('url') == main_link or b.get('url') == simple_main:
+                                        if b.get('url') in variants:
                                             has_link = True
                                             break
                                 
                                 if has_link:
+                                    # Salva a reserva vinculada ao link/mention original
                                     m_backups[main_link] = new_backup_link
                                     modified = True
                             
@@ -329,8 +354,8 @@ async def setup_message_handlers(client, storage, is_bot=False):
                         
                         await event.respond(
                             f"✅ **Sucesso!**\n\n"
-                            f"O novo link reserva `{new_backup_link}` foi cadastrado.\n"
-                            f"📦 Aplicado em **{count_updated}** mensagens agendadas que continham os mesmos links.",
+                            f"O novo reserva `{new_backup_link}` foi cadastrado.\n"
+                            f"📦 Aplicado em **{count_updated}** mensagens agendadas que citavam o original.",
                             buttons=get_main_menu()
                         )
                         
@@ -338,7 +363,10 @@ async def setup_message_handlers(client, storage, is_bot=False):
                         logger.error(f"Erro ao salvar novo backup via chat: {e}")
                         await event.respond(f"❌ Erro ao salvar: {e}")
                     
-                    del user_states[sender_id]
+                    # Limpeza final segura
+                    if sender_id in user_states:
+                        del user_states[sender_id]
+                    
                     # Interrompe a propagação para não acionar outros handlers
                     raise events.StopPropagation
         
