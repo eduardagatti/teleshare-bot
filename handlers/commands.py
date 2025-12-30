@@ -490,21 +490,22 @@ async def setup_command_handlers(client, storage, teleshare):
 
         elif data == "sched_imp_no":
             state = user_states.get(user_id)
-            # Remove o atual da fila e segue
+            # 1. Remove o link atual da fila (o que foi ignorado)
             if state and state.get("link_groups_queue"):
                 state["link_groups_queue"].pop(0)
             
-            # CORREÇÃO DEFINITIVA (Sem acessar atributos privados inexistentes):
-            # 1. Altera o dado no update original para simular o clique
-            event.original_update.data = b"sched_imp_wiz_start"
-            
-            # 2. Cria o novo evento com o update modificado
-            new_event = events.CallbackQuery(event.original_update)
-            
-            # 3. Apenas reconecta o cliente (isso é suficiente para o .edit() funcionar)
-            new_event._client = event.client
-            
-            await callback_handler(new_event)
+            # 2. Verifica se a fila acabou
+            if not state or not state.get("link_groups_queue"):
+                # Se não tem mais links, vai DIRETO para o Resumo
+                # (Alteramos o _data internamente para reaproveitar o evento atual com segurança)
+                event._data = b"sched_imp_summ"
+                await callback_handler(event)
+                return
+
+            # 3. Se ainda tem links, volta para o início do Wizard
+            # Isso fará o handler processar o próximo item da fila automaticamente
+            event._data = b"sched_imp_wiz_start"
+            await callback_handler(event)
 
         elif data == "sched_imp_summ":
             state = user_states.get(user_id)
