@@ -223,91 +223,83 @@ def apply_replacements(message_data, replacements):
 
 async def setup_command_handlers(client, storage, teleshare):
 
-    # --- FUNÇÃO AUXILIAR PARA RENDERIZAR GRUPO (COM BLINDAGEM DE ERROS) ---
+    # --- FUNÇÃO AUXILIAR BLINDADA ---
     async def render_group_view(event, phone, target_rid):
-        """Função auxiliar para renderizar/atualizar a lista de agendamentos de um grupo."""
-        scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
-        msgs_in_group = [m for m in scheduled if target_rid in m['redirection_ids']]
-        
-        # Carregar Preferências
-        settings = teleshare.session_storage.get_bot_settings(phone)
-        sort_mode = settings.get('sched_sort', 'time') 
-
-        # Lógica de Ordenação
-        if sort_mode == 'time':
-            def sort_key(m):
-                if m.get('schedule_type') == 'daily':
-                    t = m.get('daily_time')
-                    if not t: return (0, time(0,0))
-                    return (0, t)
-                else:
-                    dt = m.get('schedule_time')
-                    if not dt: return (1, datetime.min.replace(tzinfo=timezone.utc))
-                    if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
-                    return (1, dt)
-            msgs_in_group.sort(key=sort_key)
-        elif sort_mode == 'newest':
-            msgs_in_group.sort(key=lambda m: m['id'], reverse=True)
-        elif sort_mode == 'oldest':
-            msgs_in_group.sort(key=lambda m: m['id'])
-        elif sort_mode == 'id': 
-            msgs_in_group.sort(key=lambda m: m['id'])
-
-        # Contagem
-        count_active = sum(1 for m in msgs_in_group if m['active'])
-        count_paused = sum(1 for m in msgs_in_group if not m['active'])
-
-        btns = []
-
-        if not msgs_in_group:
-            # Se vazio, mostra o botão de importar e voltar
-            btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
-            btns.append([Button.inline("🔙 Voltar", b"sched_list")])
-            try:
-                await event.edit(f"📭 **{target_rid} está vazio.**\nImporte mensagens de outro sistema para começar:", buttons=btns)
-            except MessageNotModifiedError:
-                try: await event.answer()
-                except QueryIdInvalidError: pass
-            return
-
-        for msg in msgs_in_group:
-            icon = "🟢" if msg['active'] else "⏸️"
-            if sort_mode == 'id':
-                label = f"{icon} ID: {msg['id']}"
-            else:
-                time_label = format_schedule_label(msg)
-                label = f"{icon} {time_label}"
-            
-            btns.append([Button.inline(label, f"manage_sched:{msg['id']}".encode())])
-        
-        btns.append([
-            Button.inline("✅ Ativar Todos", f"set_group_active:{target_rid}:1".encode()),
-            Button.inline("⛔ Pausar Todos", f"set_group_active:{target_rid}:0".encode())
-        ])
-
-        if count_active > 0 and count_paused > 0:
-            btns.append([
-                Button.inline("🗑️ Só Ativas", f"del_status_conf:{target_rid}:1".encode()),
-                Button.inline("🗑️ Só Pausadas", f"del_status_conf:{target_rid}:0".encode())
-            ])
-
-        btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
-        btns.append([Button.inline("🗑️ Excluir Todos", f"del_group_conf:{target_rid}".encode())])
-        btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
-        
-        sort_names = {'time': 'Horário', 'newest': 'Recente', 'oldest': 'Antigo', 'id': 'ID'}
-        current_sort_name = sort_names.get(sort_mode, 'Horário')
-        
+        """Renderiza a lista de agendamentos protegida contra erros de edição."""
         try:
-            await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n⚡ Ordenação: **{current_sort_name}**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
+            scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
+            msgs_in_group = [m for m in scheduled if target_rid in m['redirection_ids']]
+            
+            settings = teleshare.session_storage.get_bot_settings(phone)
+            sort_mode = settings.get('sched_sort', 'time') 
+
+            # Ordenação
+            if sort_mode == 'time':
+                def sort_key(m):
+                    if m.get('schedule_type') == 'daily':
+                        t = m.get('daily_time')
+                        return (0, t) if t else (0, time(0,0))
+                    else:
+                        dt = m.get('schedule_time')
+                        if not dt: return (1, datetime.min.replace(tzinfo=timezone.utc))
+                        if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+                        return (1, dt)
+                msgs_in_group.sort(key=sort_key)
+            elif sort_mode == 'newest':
+                msgs_in_group.sort(key=lambda m: m['id'], reverse=True)
+            elif sort_mode == 'oldest':
+                msgs_in_group.sort(key=lambda m: m['id'])
+            elif sort_mode == 'id': 
+                msgs_in_group.sort(key=lambda m: m['id'])
+
+            # Botões
+            btns = []
+            count_active = sum(1 for m in msgs_in_group if m['active'])
+            count_paused = sum(1 for m in msgs_in_group if not m['active'])
+
+            if not msgs_in_group:
+                btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
+                btns.append([Button.inline("🔙 Voltar", b"sched_list")])
+                text = f"📭 **{target_rid} está vazio.**\nImporte mensagens para começar:"
+            else:
+                for msg in msgs_in_group:
+                    icon = "🟢" if msg['active'] else "⏸️"
+                    label = f"{icon} ID: {msg['id']}" if sort_mode == 'id' else f"{icon} {format_schedule_label(msg)}"
+                    btns.append([Button.inline(label, f"manage_sched:{msg['id']}".encode())])
+                
+                btns.append([
+                    Button.inline("✅ Ativar Todos", f"set_group_active:{target_rid}:1".encode()),
+                    Button.inline("⛔ Pausar Todos", f"set_group_active:{target_rid}:0".encode())
+                ])
+                
+                if count_active > 0 and count_paused > 0:
+                    btns.append([
+                        Button.inline("🗑️ Só Ativas", f"del_status_conf:{target_rid}:1".encode()),
+                        Button.inline("🗑️ Só Pausadas", f"del_status_conf:{target_rid}:0".encode())
+                    ])
+
+                btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
+                btns.append([Button.inline("🗑️ Excluir Todos", f"del_group_conf:{target_rid}".encode())])
+                btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
+                
+                sort_names = {'time': 'Horário', 'newest': 'Recente', 'oldest': 'Antigo', 'id': 'ID'}
+                current_sort_name = sort_names.get(sort_mode, 'Horário')
+                text = f"📂 **Agendamentos de: `{target_rid}`**\n⚡ Ordenação: **{current_sort_name}**\n🟢 = Ativo | ⏸️ = Pausado"
+
+            # TENTA EDITAR
+            await event.edit(text, buttons=btns)
+
         except MessageNotModifiedError:
-            # Mensagem já está atualizada, tenta parar o loading
+            # Conteúdo igual, ignora o erro
             try: await event.answer()
-            except QueryIdInvalidError: pass
+            except: pass
+        except QueryIdInvalidError:
+            # Clique expirou, ignora
+            pass
         except Exception as e:
-            logger.error(f"Erro crítico render_group_view: {e}")
-            try: await event.answer()
-            except QueryIdInvalidError: pass
+            logger.error(f"Erro render_group_view: {e}")
+            try: await event.answer("Erro ao atualizar lista.")
+            except: pass
 
     # --- HELPER: MENU DE CONFIGURAÇÃO DE AGENDAMENTOS ---
     async def render_sched_settings(event, phone):
@@ -911,13 +903,24 @@ async def setup_command_handlers(client, storage, teleshare):
                 [Button.inline("🔙 Voltar ao Menu", b"menu_main")]
             ])
 
+        # --- LISTAR SISTEMAS (PASTAS) ---
         elif data == "sched_list":
             if not phone: return
+            
             # Carrega TODAS as mensagens (ativas e inativas)
             scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
             
             if not scheduled:
-                await event.edit("📭 **Nenhum agendamento (ativo ou inativo).**", buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]])
+                try:
+                    await event.edit(
+                        "📭 **Nenhum agendamento (ativo ou inativo).**", 
+                        buttons=[[Button.inline("➕ Criar Novo", b"sched_add")], [Button.inline("🔙 Voltar", b"menu_sched")]]
+                    )
+                except MessageNotModifiedError:
+                    try: await event.answer()
+                    except: pass
+                except QueryIdInvalidError:
+                    pass
                 return
             
             groups = {}
@@ -932,28 +935,55 @@ async def setup_command_handlers(client, storage, teleshare):
             btns = []
             for rid in sorted_rids:
                 msgs = groups[rid]
-                btns.append([Button.inline(f"📂 {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
+                # Conta quantos ativos tem na pasta para mostrar no botão (opcional, mas útil)
+                active_count = sum(1 for m in msgs if m['active'])
+                icon = "🟢" if active_count > 0 else "⏸️"
+                
+                btns.append([Button.inline(f"{icon} {rid} ({len(msgs)})", f"sched_group:{rid}".encode())])
             
             btns.append([Button.inline("🔙 Voltar", b"menu_sched")])
-            await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
+            
+            try:
+                await event.edit("📅 **Selecione um Sistema para ver os agendamentos:**", buttons=btns)
+            except MessageNotModifiedError:
+                # Se a lista não mudou, apenas para a rodinha de carregamento
+                try: await event.answer()
+                except: pass
+            except QueryIdInvalidError:
+                pass
 
         # --- VISUALIZAR PASTA (LISTA) ---
         elif data.startswith("sched_group:"):
-            target_rid = data.split(":")[1]
-            # USANDO A FUNÇÃO AUXILIAR
-            await render_group_view(event, phone, target_rid)
+            try:
+                target_rid = data.split(":")[1]
+                # USANDO A FUNÇÃO AUXILIAR (que já blindamos anteriormente)
+                await render_group_view(event, phone, target_rid)
+            except Exception as e:
+                logger.error(f"Erro em sched_group: {e}")
+                try: await event.answer("Erro ao abrir pasta.")
+                except: pass
 
         # --- AÇÃO EM MASSA: ATIVAR/DESATIVAR GRUPO ---
         elif data.startswith("set_group_active:"):
-            _, target_rid, state_val = data.split(":")
-            active = (state_val == "1")
-            count = teleshare.session_storage.set_scheduled_messages_active_by_redirection_id(phone, target_rid, active)
-            
-            action_name = "ativadas" if active else "pausadas"
-            await event.answer(f"✅ {count} mensagens {action_name}!", alert=False)
-            
-            # USANDO A FUNÇÃO AUXILIAR
-            await render_group_view(event, phone, target_rid)
+            try:
+                _, target_rid, state_val = data.split(":")
+                active = (state_val == "1")
+                
+                count = teleshare.session_storage.set_scheduled_messages_active_by_redirection_id(phone, target_rid, active)
+                
+                action_name = "ativadas" if active else "pausadas"
+                
+                # Tenta enviar o alerta (pop-up)
+                try:
+                    await event.answer(f"✅ {count} mensagens {action_name}!", alert=False)
+                except QueryIdInvalidError:
+                    pass # Se o clique expirou, ignora o alerta, mas continua a atualização da tela
+
+                # USANDO A FUNÇÃO AUXILIAR PARA ATUALIZAR A TELA
+                await render_group_view(event, phone, target_rid)
+                
+            except Exception as e:
+                logger.error(f"Erro em set_group_active: {e}")
 
         # --- AÇÃO EM MASSA: EXCLUSÃO POR STATUS (CONFIRMAÇÃO) ---
         elif data.startswith("del_status_conf:"):
