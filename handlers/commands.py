@@ -503,20 +503,30 @@ async def setup_command_handlers(client, storage, teleshare):
 
         # --- WIZARD: NÃO (PULAR) ---
         elif data == "sched_imp_no":
+            # 1. Responde imediatamente para parar a rodinha de carregamento
+            try: await event.answer()
+            except: pass
+
             state = user_states.get(user_id)
             
-            # Remove o item atual da fila (pois o usuário escolheu não editar)
+            # 2. Remove o item atual da fila
             if state and state.get("link_groups_queue"):
                 state["link_groups_queue"].pop(0)
             
-            # BLINDAGEM: Se a lista ficou vazia, vai para o Resumo
+            # 3. Decide para onde ir: Resumo (se acabou) ou Próximo Link
             if not state or not state.get("link_groups_queue"):
-                event._data = b"sched_imp_summ"
-                await callback_handler(event)
-                return
+                next_step = b"sched_imp_summ"
+            else:
+                next_step = b"sched_imp_wiz_start"
 
-            # Se ainda tem itens, volta para o início (que vai pegar o próximo [0])
-            event._data = b"sched_imp_wiz_start"
+            # --- O TRUQUE DEFINITIVO ---
+            # Substituímos a função .answer() por uma função vazia (dummy).
+            # Isso impede que a próxima chamada do callback_handler trave ao tentar responder de novo.
+            async def no_op(*args, **kwargs): pass
+            event.answer = no_op
+
+            # 4. Redireciona para o próximo passo sem travar
+            event._data = next_step
             await callback_handler(event)
 
         elif data == "sched_imp_summ":
