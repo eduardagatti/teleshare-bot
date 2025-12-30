@@ -311,7 +311,7 @@ class TeleShare:
                         # Se der erro (InviteHashExpired, InviteHashInvalid), o link caiu
                         is_active = False
                 else:
-                    # É username público (ex: t.me/canal, telegram.me/bot)
+                    # É username público (ex: t.me/canal, telegram.me/bot, @usuario)
                     # Extrai apenas o username, ignorando o resto
                     if "t.me/" in clean_link:
                         parts = clean_link.split("t.me/")
@@ -327,10 +327,16 @@ class TeleShare:
                     # Remove query params (?start=...)
                     username = username.split('?')[0]
                     
+                    # --- CORREÇÃO IMPORTANTE AQUI ---
+                    # Remove o @ se estiver presente, pois a API ResolveUsernameRequest rejeita @
+                    if username.startswith('@'):
+                        username = username[1:]
+                    # --------------------------------
+                    
                     try:
                         # ResolveUsernameRequest força a checagem na API
                         # Evita checar caminhos complexos que não são usernames
-                        if '/' not in username:
+                        if '/' not in username and username:
                             await client(ResolveUsernameRequest(username))
                     except (ValueError, Exception) as e:
                         logger.warning(f"Link {original_link} (user: {username}) falhou na checagem: {e}")
