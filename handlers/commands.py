@@ -10,7 +10,7 @@ from telethon import events, Button
 from telethon.tl import functions, types
 from utils.filters import validate_phone_number
 # REMOVIDO DAQUI PARA EVITAR CICLO: from handlers.messages import setup_message_handlers
-from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, MessageNotModifiedError
+from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, MessageNotModifiedError, QueryIdInvalidError
 from datetime import datetime, time, timezone
 from dateutil.tz import gettz
 from dateutil.parser import parse
@@ -223,7 +223,7 @@ def apply_replacements(message_data, replacements):
 
 async def setup_command_handlers(client, storage, teleshare):
 
-    # --- FUNÇÃO AUXILIAR PARA RENDERIZAR GRUPO (COM BOTÃO MOVIDO) ---
+    # --- FUNÇÃO AUXILIAR PARA RENDERIZAR GRUPO (COM BLINDAGEM DE ERROS) ---
     async def render_group_view(event, phone, target_rid):
         """Função auxiliar para renderizar/atualizar a lista de agendamentos de um grupo."""
         scheduled = teleshare.session_storage.get_scheduled_messages(phone, active_only=False)
@@ -258,7 +258,6 @@ async def setup_command_handlers(client, storage, teleshare):
         count_paused = sum(1 for m in msgs_in_group if not m['active'])
 
         btns = []
-        # [REMOVIDO DAQUI: O botão de importação ficava aqui no topo]
 
         if not msgs_in_group:
             # Se vazio, mostra o botão de importar e voltar
@@ -267,7 +266,8 @@ async def setup_command_handlers(client, storage, teleshare):
             try:
                 await event.edit(f"📭 **{target_rid} está vazio.**\nImporte mensagens de outro sistema para começar:", buttons=btns)
             except MessageNotModifiedError:
-                await event.answer()
+                try: await event.answer()
+                except QueryIdInvalidError: pass
             return
 
         for msg in msgs_in_group:
@@ -291,10 +291,7 @@ async def setup_command_handlers(client, storage, teleshare):
                 Button.inline("🗑️ Só Pausadas", f"del_status_conf:{target_rid}:0".encode())
             ])
 
-        # --- MOVIDO PARA CÁ (ACIMA DO EXCLUIR TODOS) ---
         btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
-        # -----------------------------------------------
-
         btns.append([Button.inline("🗑️ Excluir Todos", f"del_group_conf:{target_rid}".encode())])
         btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
         
@@ -304,11 +301,13 @@ async def setup_command_handlers(client, storage, teleshare):
         try:
             await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n⚡ Ordenação: **{current_sort_name}**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
         except MessageNotModifiedError:
-            # Se a mensagem já está atualizada, apenas confirma o clique para parar a rodinha
-            await event.answer()
+            # Mensagem já está atualizada, tenta parar o loading
+            try: await event.answer()
+            except QueryIdInvalidError: pass
         except Exception as e:
-            logger.error(f"Erro render_group_view: {e}")
-            await event.answer()
+            logger.error(f"Erro crítico render_group_view: {e}")
+            try: await event.answer()
+            except QueryIdInvalidError: pass
 
     # --- HELPER: MENU DE CONFIGURAÇÃO DE AGENDAMENTOS ---
     async def render_sched_settings(event, phone):
