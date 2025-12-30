@@ -10,7 +10,7 @@ from telethon import events, Button
 from telethon.tl import functions, types
 from utils.filters import validate_phone_number
 # REMOVIDO DAQUI PARA EVITAR CICLO: from handlers.messages import setup_message_handlers
-from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError
+from telethon.errors import SessionPasswordNeededError, PhoneCodeInvalidError, MessageNotModifiedError
 from datetime import datetime, time, timezone
 from dateutil.tz import gettz
 from dateutil.parser import parse
@@ -264,7 +264,10 @@ async def setup_command_handlers(client, storage, teleshare):
             # Se vazio, mostra o botão de importar e voltar
             btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
             btns.append([Button.inline("🔙 Voltar", b"sched_list")])
-            await event.edit(f"📭 **{target_rid} está vazio.**\nImporte mensagens de outro sistema para começar:", buttons=btns)
+            try:
+                await event.edit(f"📭 **{target_rid} está vazio.**\nImporte mensagens de outro sistema para começar:", buttons=btns)
+            except MessageNotModifiedError:
+                await event.answer()
             return
 
         for msg in msgs_in_group:
@@ -298,7 +301,14 @@ async def setup_command_handlers(client, storage, teleshare):
         sort_names = {'time': 'Horário', 'newest': 'Recente', 'oldest': 'Antigo', 'id': 'ID'}
         current_sort_name = sort_names.get(sort_mode, 'Horário')
         
-        await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n⚡ Ordenação: **{current_sort_name}**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
+        try:
+            await event.edit(f"📂 **Agendamentos de: `{target_rid}`**\n⚡ Ordenação: **{current_sort_name}**\n🟢 = Ativo | ⏸️ = Pausado", buttons=btns)
+        except MessageNotModifiedError:
+            # Se a mensagem já está atualizada, apenas confirma o clique para parar a rodinha
+            await event.answer()
+        except Exception as e:
+            logger.error(f"Erro render_group_view: {e}")
+            await event.answer()
 
     # --- HELPER: MENU DE CONFIGURAÇÃO DE AGENDAMENTOS ---
     async def render_sched_settings(event, phone):
@@ -453,14 +463,18 @@ async def setup_command_handlers(client, storage, teleshare):
             ]
             await event.edit(txt, buttons=btns)
 
+        # --- WIZARD: INÍCIO/PRÓXIMO ---
         elif data == "sched_imp_wiz_start":
             state = user_states.get(user_id)
-            # SE A FILA ESTIVER VAZIA OU NÃO EXISTIR -> VAI PARA O RESUMO
+            
+            # BLINDAGEM: Se não tiver estado ou a fila estiver vazia, vai para o Resumo
             if not state or not state.get("link_groups_queue"):
-                await callback_handler(events.CallbackQuery(event.original_update, data=b"sched_imp_summ"))
+                # Simula o clique no botão de resumo
+                event._data = b"sched_imp_summ"
+                await callback_handler(event)
                 return
             
-            # Pega o próximo da fila (sem remover ainda)
+            # Agora é seguro acessar o índice [0]
             link, count = state["link_groups_queue"][0]
             
             await event.edit(
@@ -474,8 +488,16 @@ async def setup_command_handlers(client, storage, teleshare):
                 ]
             )
 
+        # --- WIZARD: SIM (SUBSTITUIR) ---
         elif data == "sched_imp_yes":
             state = user_states.get(user_id)
+            
+            # BLINDAGEM: Verifica se ainda existe item na fila
+            if not state or not state.get("link_groups_queue"):
+                event._data = b"sched_imp_summ"
+                await callback_handler(event)
+                return
+
             link, count = state["link_groups_queue"][0]
             
             state["state"] = "waiting_import_link_replacement"
@@ -488,22 +510,21 @@ async def setup_command_handlers(client, storage, teleshare):
                 buttons=[[Button.inline("🔙 Voltar", b"sched_imp_wiz_start")]]
             )
 
+        # --- WIZARD: NÃO (PULAR) ---
         elif data == "sched_imp_no":
             state = user_states.get(user_id)
-            # 1. Remove o link atual da fila (o que foi ignorado)
+            
+            # Remove o item atual da fila (pois o usuário escolheu não editar)
             if state and state.get("link_groups_queue"):
                 state["link_groups_queue"].pop(0)
             
-            # 2. Verifica se a fila acabou
+            # BLINDAGEM: Se a lista ficou vazia, vai para o Resumo
             if not state or not state.get("link_groups_queue"):
-                # Se não tem mais links, vai DIRETO para o Resumo
-                # (Alteramos o _data internamente para reaproveitar o evento atual com segurança)
                 event._data = b"sched_imp_summ"
                 await callback_handler(event)
                 return
 
-            # 3. Se ainda tem links, volta para o início do Wizard
-            # Isso fará o handler processar o próximo item da fila automaticamente
+            # Se ainda tem itens, volta para o início (que vai pegar o próximo [0])
             event._data = b"sched_imp_wiz_start"
             await callback_handler(event)
 
