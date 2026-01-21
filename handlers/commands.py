@@ -262,24 +262,32 @@ async def setup_command_handlers(client, storage, teleshare):
                 btns.append([Button.inline("🔙 Voltar", b"sched_list")])
                 text = f"📭 **{target_rid} está vazio.**\nImporte mensagens para começar:"
             else:
+                # 1. Mensagens individuais
                 for msg in msgs_in_group:
                     icon = "🟢" if msg['active'] else "⏸️"
                     label = f"{icon} ID: {msg['id']}" if sort_mode == 'id' else f"{icon} {format_schedule_label(msg)}"
                     btns.append([Button.inline(label, f"manage_sched:{msg['id']}".encode())])
                 
+                # 2. Ativar/Pausar Todos
                 btns.append([
                     Button.inline("✅ Ativar Todos", f"set_group_active:{target_rid}:1".encode()),
                     Button.inline("⛔ Pausar Todos", f"set_group_active:{target_rid}:0".encode())
                 ])
                 
+                # 3. Importar de Outro Sistema (Subiu na hierarquia)
+                btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
+                
+                # 4. Excluir Todos
+                btns.append([Button.inline("🗑️ Excluir Todos", f"del_group_conf:{target_rid}".encode())])
+
+                # 5. Exclusões Parciais (Agora abaixo de Excluir Todos)
                 if count_active > 0 and count_paused > 0:
                     btns.append([
                         Button.inline("🗑️ Só Ativas", f"del_status_conf:{target_rid}:1".encode()),
                         Button.inline("🗑️ Só Pausadas", f"del_status_conf:{target_rid}:0".encode())
                     ])
 
-                btns.append([Button.inline("📥 Importar de Outro Sistema", f"sched_import_menu:{target_rid}".encode())])
-                btns.append([Button.inline("🗑️ Excluir Todos", f"del_group_conf:{target_rid}".encode())])
+                # 6. Voltar para Sistemas
                 btns.append([Button.inline("🔙 Voltar p/ Sistemas", b"sched_list")])
                 
                 sort_names = {'time': 'Horário', 'newest': 'Recente', 'oldest': 'Antigo', 'id': 'ID'}
@@ -290,11 +298,9 @@ async def setup_command_handlers(client, storage, teleshare):
             await event.edit(text, buttons=btns)
 
         except MessageNotModifiedError:
-            # Conteúdo igual, ignora o erro
             try: await event.answer()
             except: pass
         except QueryIdInvalidError:
-            # Clique expirou, ignora
             pass
         except Exception as e:
             logger.error(f"Erro render_group_view: {e}")
