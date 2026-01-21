@@ -1695,7 +1695,15 @@ async def setup_command_handlers(client, storage, teleshare):
                 new_data["entities"] = []
 
             state["teleshare"].session_storage.update_scheduled_message_data(sid, new_data)
-            await event.respond(f"✅ Texto do agendamento {sid} atualizado!", buttons=get_main_menu())
+            
+            # Navegação Fluida
+            target_rid = target['redirection_ids'][0] if target.get('redirection_ids') else None
+            btns = []
+            if target_rid:
+                btns.append([Button.inline(f"📂 Voltar para {target_rid}", f"sched_group:{target_rid}".encode())])
+            btns.append([Button.inline("🤖 Menu Principal", b"menu_main")])
+
+            await event.respond(f"✅ Texto do agendamento {sid} atualizado!", buttons=btns)
             del user_states[user_id]
             return
 
@@ -1716,7 +1724,15 @@ async def setup_command_handlers(client, storage, teleshare):
                     new_data = target["message_data"].copy()
                     new_data["media"] = state["new_media"] 
                     state["teleshare"].session_storage.update_scheduled_message_data(sid, new_data)
-                    await event.respond(f"✅ Mídia do agendamento {sid} atualizada!", buttons=get_main_menu())
+                    
+                    # Navegação Fluida
+                    target_rid = target['redirection_ids'][0] if target.get('redirection_ids') else None
+                    btns = []
+                    if target_rid:
+                        btns.append([Button.inline(f"📂 Voltar para {target_rid}", f"sched_group:{target_rid}".encode())])
+                    btns.append([Button.inline("🤖 Menu Principal", b"menu_main")])
+
+                    await event.respond(f"✅ Mídia do agendamento {sid} atualizada!", buttons=btns)
                 
                 del user_states[user_id]
                 return
@@ -1778,8 +1794,21 @@ async def setup_command_handlers(client, storage, teleshare):
                 else:
                     raise ValueError
                 
-                state["teleshare"].session_storage.update_scheduled_message_schedule(state["edit_id"], stype, schedule_time, daily_time)
-                await event.respond(f"✅ Horário do agendamento {state['edit_id']} atualizado!", buttons=get_main_menu())
+                phone = state["phone"]
+                sid = state["edit_id"]
+                scheduled = state["teleshare"].session_storage.get_scheduled_messages(phone, active_only=False)
+                target = next((s for s in scheduled if s["id"] == sid), None)
+
+                state["teleshare"].session_storage.update_scheduled_message_schedule(sid, stype, schedule_time, daily_time)
+                
+                # Navegação Fluida
+                target_rid = target['redirection_ids'][0] if target and target.get('redirection_ids') else None
+                btns = []
+                if target_rid:
+                    btns.append([Button.inline(f"📂 Voltar para {target_rid}", f"sched_group:{target_rid}".encode())])
+                btns.append([Button.inline("🤖 Menu Principal", b"menu_main")])
+
+                await event.respond(f"✅ Horário do agendamento {sid} atualizado!", buttons=btns)
                 del user_states[user_id]
             except:
                 await event.respond("❌ Formato inválido. Use `daily 15:00` ou `once DD/MM/AAAA HH:MM`.")
@@ -1788,20 +1817,32 @@ async def setup_command_handlers(client, storage, teleshare):
         # --- PROCESSA O NOVO LINK RESERVA (EDIT) ---
         if state["state"] == "waiting_sched_new_backup_value":
             if message.lower() == '/cancel':
+                # 1. Busca a mensagem mesmo no cancelamento para saber para qual pasta voltar
+                sid = state["edit_id"]
+                phone = state["phone"]
+                scheduled = state["teleshare"].session_storage.get_scheduled_messages(phone, active_only=False)
+                target = next((s for s in scheduled if s["id"] == sid), None)
+                target_rid = target['redirection_ids'][0] if target and target.get('redirection_ids') else None
+                
+                btns = []
+                if target_rid:
+                    btns.append([Button.inline(f"📂 Voltar para {target_rid}", f"sched_group:{target_rid}".encode())])
+                btns.append([Button.inline("🤖 Menu Principal", b"menu_main")])
+                
                 del user_states[user_id]
-                await event.respond("Cancelado.", buttons=get_main_menu())
+                await event.respond("Cancelado.", buttons=btns)
                 return
             
             sid = state["edit_id"]
             phone = state["phone"]
             orig_link = state["original_link"]
             
-            # Busca a mensagem
+            # Busca a mensagem para processar a alteração
             scheduled = state["teleshare"].session_storage.get_scheduled_messages(phone, active_only=False)
             target = next((s for s in scheduled if s["id"] == sid), None)
             
             if not target:
-                await event.respond("Erro: Agendamento não encontrado.")
+                await event.respond("❌ Erro: Agendamento não encontrado.")
                 del user_states[user_id]
                 return
 
@@ -1812,20 +1853,21 @@ async def setup_command_handlers(client, storage, teleshare):
             key = orig_link
             if not key.startswith('http'): key = 'https://' + key
             
+            status_msg = ""
             if message.lower() == '/delete':
                 if key in backups:
                     del backups[key]
-                    await event.respond("🗑️ Reserva removida.")
+                    status_msg = "🗑️ Reserva removida."
                 else:
-                    await event.respond("⚠️ Nenhuma reserva existia para este link.")
+                    status_msg = "⚠️ Nenhuma reserva existia para este link."
             else:
-                # VALIDAÇÃO ATUALIZADA
+                # VALIDAÇÃO DE ENTRADA
                 new_val = message.strip()
                 is_link = "t.me/" in new_val or "telegram.me/" in new_val
                 is_mention = new_val.startswith("@")
 
                 if not is_link and not is_mention:
-                    await event.respond("❌ Inválido. Envie um link válido do Telegram (t.me/...) ou um @usuario.")
+                    await event.respond("❌ Inválido. Envie um link válido (t.me/...) ou um @usuario.")
                     return
                 
                 # PADRONIZAÇÃO AUTOMÁTICA
@@ -1833,14 +1875,22 @@ async def setup_command_handlers(client, storage, teleshare):
                     new_val = "https://" + new_val
                 
                 backups[key] = new_val
-                await event.respond(f"✅ Reserva salva: `{new_val}`")
+                status_msg = f"✅ Reserva salva: `{new_val}`"
 
+            # Salva a alteração no banco de dados
             msg_data["backups"] = backups
             state["teleshare"].session_storage.update_scheduled_message_data(sid, msg_data)
             
+            # IMPLEMENTAÇÃO DA NAVEGAÇÃO FLUIDA
+            target_rid = target['redirection_ids'][0] if target.get('redirection_ids') else None
+            btns = []
+            if target_rid:
+                # Botão para voltar direto para a pasta (agiliza a edição de várias mensagens)
+                btns.append([Button.inline(f"📂 Voltar para {target_rid}", f"sched_group:{target_rid}".encode())])
+            btns.append([Button.inline("🤖 Menu Principal", b"menu_main")])
+
+            await event.respond(status_msg, buttons=btns)
             del user_states[user_id]
-            # Volta para o menu de reservas
-            await callback_handler(events.CallbackQuery(event.original_update, data=f"sched_bkp_list:{sid}".encode()))
             return
 
         if state["state"] == "waiting_sched_new_link":
