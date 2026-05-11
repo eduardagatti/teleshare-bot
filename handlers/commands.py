@@ -1512,11 +1512,13 @@ async def setup_command_handlers(client, storage, teleshare):
                     if result is True:
                         await event.respond(f"✅ Conexão bem-sucedida para {phone}!", buttons=get_main_menu())
                         del user_states[user_id]
+                    elif isinstance(result, Exception):
+                        await event.respond(f"❌ Erro ao conectar {phone}:\n`{result}`", buttons=get_back_button(b"menu_connect"))
                     elif result:
                         await event.respond(f"📩 Um código foi enviado para {phone}.\nEnvie aqui com o prefixo 'aa' (Ex: `aa12345`).", buttons=get_back_button(b"menu_connect"))
                         user_states[user_id] = {"state": "waiting_auth", "teleshare": state["teleshare"], "client": result, "phone": phone, "attempts": 0}
                     else:
-                        await event.respond(f"❌ Erro ao conectar {phone}. Tente novamente.", buttons=get_back_button(b"menu_connect"))
+                        await event.respond(f"❌ Erro desconhecido ao conectar {phone}.", buttons=get_back_button(b"menu_connect"))
                 except Exception as e:
                     await event.respond(f"❌ Erro crítico: {e}", buttons=get_back_button(b"menu_main"))
             else:

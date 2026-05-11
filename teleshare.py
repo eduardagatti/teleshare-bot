@@ -85,7 +85,7 @@ class TeleShare:
                     await asyncio.sleep(retry_delay)
                 else:
                     logger.error(f"Não foi possível iniciar cliente para {phone_number} após {max_retries} tentativas.")
-                    return False
+                    return e
 
     async def stop_client(self, phone_number):
         if phone_number in self.clients:
