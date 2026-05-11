@@ -9,6 +9,7 @@ import json
 from datetime import datetime, timezone, timedelta
 from telethon import TelegramClient, functions, Button
 from telethon.sessions import StringSession
+from telethon.errors import AuthKeyDuplicatedError
 from utils.storage import Storage
 from handlers.messages import setup_message_handlers
 from handlers.commands import setup_command_handlers
@@ -79,6 +80,11 @@ class TeleShare:
                 self.clients[phone_number] = client
                 logger.info(f"Cliente iniciado e adicionado a self.clients para {phone_number}")
                 return True
+            except AuthKeyDuplicatedError:
+                logger.warning(f"Sessão duplicada detectada para {phone_number}. Apagando sessão e tentando com sessão limpa.")
+                self.session_storage.delete_session(phone_number)
+                # Força nova tentativa imediata com StringSession vazia
+                continue
             except Exception as e:
                 logger.error(f"Tentativa {attempt + 1}/{max_retries} falhou para {phone_number}: {e}")
                 if attempt < max_retries - 1:
