@@ -127,9 +127,10 @@ class TeleShare:
             logger.error(f"Erro ao buscar telefones do banco: {e}")
             db_phones = []
 
-        # Une as listas removendo duplicatas
-        phone_numbers = list(set(local_phones + db_phones))
-        
+        # No startup, só reconecta números que têm sessão salva no banco
+        # Números sem sessão precisam de reconexão manual pelo bot
+        phone_numbers = list(set(db_phones))
+
         max_concurrent = 10
         for phone in phone_numbers:
             if len(self.clients) >= max_concurrent:
@@ -138,8 +139,9 @@ class TeleShare:
             if phone not in self.clients:
                 result = await self.start_client(phone)
                 if isinstance(result, TelegramClient):
-                    self.pending_clients[phone] = result
-                    logger.info(f"Cliente {phone} aguardando código de autenticação.")
+                    # Sessão expirou — não envia código automaticamente, aguarda reconexão manual
+                    await result.disconnect()
+                    logger.warning(f"Sessão expirada para {phone}. Reconexão manual necessária.")
                 elif result:
                     logger.info(f"Cliente {phone} iniciado com sucesso em start_all_clients.")
 
