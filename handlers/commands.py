@@ -305,7 +305,7 @@ async def setup_command_handlers(client, storage, teleshare):
         except Exception as e:
             logger.error(f"Erro render_group_view: {e}")
             try: await event.answer("Erro ao atualizar lista.")
-            except: pass
+            except: pas
 
     # --- HELPER: MENU DE CONFIGURAÇÃO DE AGENDAMENTOS ---
     async def render_sched_settings(event, phone):
@@ -1533,11 +1533,14 @@ async def setup_command_handlers(client, storage, teleshare):
                 code = message.strip()
                 if code.lower().startswith("aa"): code = code[2:]
                 await state["client"].sign_in(state["phone"], code)
-                
+
+                session_string = state["client"].session.save()
+                state["teleshare"].session_storage.save_session(state["phone"], session_string)
+
                 # IMPORTAÇÃO LOCAL PARA EVITAR CICLO
                 from handlers.messages import setup_message_handlers
                 await setup_message_handlers(state["client"], storage)
-                
+
                 state["teleshare"].clients[state["phone"]] = state["client"]
                 await event.respond(f"✅ Sucesso! {state['phone']} conectado.", buttons=get_main_menu())
                 del user_states[user_id]
@@ -1555,11 +1558,14 @@ async def setup_command_handlers(client, storage, teleshare):
                 password = message.strip()
                 if password.lower().startswith("aa"): password = password[2:]
                 await state["client"].sign_in(password=password)
-                
+
+                session_string = state["client"].session.save()
+                state["teleshare"].session_storage.save_session(state["phone"], session_string)
+
                 # IMPORTAÇÃO LOCAL PARA EVITAR CICLO
                 from handlers.messages import setup_message_handlers
                 await setup_message_handlers(state["client"], storage)
-                
+
                 state["teleshare"].clients[state["phone"]] = state["client"]
                 await event.respond(f"✅ Conectado!", buttons=get_main_menu())
                 del user_states[user_id]
