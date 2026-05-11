@@ -7,6 +7,11 @@ from collections import defaultdict
 from io import BytesIO
 
 from telethon import events
+from telethon.errors import (
+    ChannelPrivateError, ChatWriteForbiddenError, UserBannedInChannelError,
+    ChannelBannedError, ChatAdminRequiredError, UserNotParticipantError,
+    UserIsBlockedError,
+)
 from PIL import Image, ImageDraw, ImageFont
 
 from utils.filters import should_filter_message, filter_by_keyword
@@ -25,6 +30,47 @@ logger = logging.getLogger(__name__)
 
 redirected_messages = {}
 albums_pending = defaultdict(list)
+
+# Erros que indicam que o canal/grupo destino ficou inacessível
+CHANNEL_INACTIVE_ERRORS = (
+    ChannelPrivateError, ChatWriteForbiddenError, UserBannedInChannelError,
+    ChannelBannedError, ChatAdminRequiredError, UserNotParticipantError,
+    UserIsBlockedError,
+)
+
+# Evita notificações duplicadas na mesma sessão
+_notified_inactive: set = set()
+
+
+async def _handle_inactive_destination(client, bot_client, storage, phone, redir_id, dest_id, error):
+    """Remove um destino inacessível do repasse e notifica o dono via bot."""
+    key = (phone, redir_id, dest_id)
+    if key in _notified_inactive:
+        return
+    _notified_inactive.add(key)
+
+    config = storage.get_redirection(phone, redir_id)
+    if not config:
+        return
+
+    new_dests = [d for d in config["destinations"] if d != dest_id]
+    storage.update_redirection_channels(phone, redir_id, config["sources"], new_dests)
+    logger.warning(f"Canal destino {dest_id} removido do repasse '{redir_id}' ({phone}): {error}")
+
+    try:
+        me = await client.get_me()
+        msg = (
+            f"⚠️ **Canal removido automaticamente**\n\n"
+            f"O canal/grupo `{dest_id}` do repasse **{redir_id}** ficou inacessível "
+            f"e foi removido da lista de destinos.\n\n"
+            f"**Motivo:** `{type(error).__name__}`"
+        )
+        if bot_client:
+            await bot_client.send_message(me.id, msg)
+        else:
+            await client.send_message("me", msg)
+    except Exception as e:
+        logger.error(f"Erro ao notificar remoção de canal inativo: {e}")
 
 
 def has_premium_features(message):
@@ -235,7 +281,7 @@ async def add_watermark_to_image(image_data, watermark_text):
         return output
 
 
-async def setup_message_handlers(client, storage, is_bot=False):
+async def setup_message_handlers(client, storage, is_bot=False, bot_client=None):
     """
     Configura handlers. Se is_bot=True, configura APENAS a captura de comandos do bot.
     Se is_bot=False, configura APENAS o repasse de mensagens.
@@ -426,7 +472,7 @@ async def setup_message_handlers(client, storage, is_bot=False):
                 album_messages = albums_pending[album_key]
 
                 try:
-                    for dest_id in config["destinations"]:
+                    for dest_id in list(config["destinations"]):
                         try:
                             files = []
                             caption = None
@@ -467,6 +513,8 @@ async def setup_message_handlers(client, storage, is_bot=False):
                                 if idx < len(sent_list):
                                     redirected_messages[chat_id][orig_msg.id][dest_id] = sent_list[idx].id
 
+                        except CHANNEL_INACTIVE_ERRORS as e:
+                            await _handle_inactive_destination(client, bot_client, storage, phone, redir_id, dest_id, e)
                         except Exception as e:
                             logger.error(f"Erro ao enviar álbum para {dest_id}: {e}")
                 finally:
@@ -479,7 +527,7 @@ async def setup_message_handlers(client, storage, is_bot=False):
                 continue
 
             # ===================== MENSAGENS NORMAIS =====================
-            for dest_id in config["destinations"]:
+            for dest_id in list(config["destinations"]):
                 try:
                     # FIX: Reset explícito da variável para evitar ghost media
                     file_to_send = None
@@ -522,6 +570,8 @@ async def setup_message_handlers(client, storage, is_bot=False):
                     redirected_messages[chat_id][message.id] = redirected_messages[chat_id].get(message.id, {})
                     redirected_messages[chat_id][message.id][dest_id] = sent_message.id
 
+                except CHANNEL_INACTIVE_ERRORS as e:
+                    await _handle_inactive_destination(client, bot_client, storage, phone, redir_id, dest_id, e)
                 except Exception as e:
                     logger.error(f"Erro ao enviar mensagem para {dest_id}: {e}")
 

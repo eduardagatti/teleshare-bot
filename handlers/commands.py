@@ -1541,7 +1541,7 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 # IMPORTAÇÃO LOCAL PARA EVITAR CICLO
                 from handlers.messages import setup_message_handlers
-                await setup_message_handlers(state["client"], storage)
+                await setup_message_handlers(state["client"], storage, bot_client=state["teleshare"].bot_client)
 
                 state["teleshare"].clients[state["phone"]] = state["client"]
                 await event.respond(f"✅ Sucesso! {state['phone']} conectado.", buttons=get_main_menu())
@@ -1566,7 +1566,7 @@ async def setup_command_handlers(client, storage, teleshare):
 
                 # IMPORTAÇÃO LOCAL PARA EVITAR CICLO
                 from handlers.messages import setup_message_handlers
-                await setup_message_handlers(state["client"], storage)
+                await setup_message_handlers(state["client"], storage, bot_client=state["teleshare"].bot_client)
 
                 state["teleshare"].clients[state["phone"]] = state["client"]
                 await event.respond(f"✅ Conectado!", buttons=get_main_menu())

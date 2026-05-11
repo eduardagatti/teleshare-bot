@@ -74,8 +74,7 @@ class TeleShare:
                 save_result = self.session_storage.save_session(phone_number, session_string)
                 logger.info(f"Sessão salva para {phone_number}: {'sucesso' if save_result else 'falha'}")
                 
-                # --- CORREÇÃO AQUI: Define is_bot=False para clientes de usuário ---
-                await setup_message_handlers(client, self.storage, is_bot=False)
+                await setup_message_handlers(client, self.storage, is_bot=False, bot_client=self.bot_client)
                 
                 self.clients[phone_number] = client
                 logger.info(f"Cliente iniciado e adicionado a self.clients para {phone_number}")
