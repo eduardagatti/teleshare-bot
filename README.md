@@ -37,7 +37,7 @@
 
 #### 📅 Agendamento Profissional
 * **Mídia Cloud Persistent:** Fotos e vídeos são salvos nas "Mensagens Salvas" do Userbot, garantindo que o envio nunca falhe por perda de arquivos locais.
-* **Tipos de Envio:** Único (`once`) ou Recorrente Diário (`daily`) com lógica blindada para o fuso horário de Rondônia (UTC-4).
+* **Tipos de Envio:** Único (`once`) ou Recorrente Diário (`daily`) com lógica blindada para o fuso horário de São Mateus do Sul (UTC-3).
 * **Ações em Massa:** Ative, pause ou exclua agendamentos em lote por sistema ou por status.
 
 ---

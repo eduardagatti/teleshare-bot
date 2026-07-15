@@ -382,8 +382,8 @@ class TeleShare:
         return new_text, new_entities, new_buttons, swaps_occurred
 
     async def process_scheduled_messages(self):
-        # Definir Fuso Horário de Rondônia manualmente (UTC-4) para garantir estabilidade
-        rondonia_tz = timezone(timedelta(hours=-4))
+        # Definir Fuso Horário de São Mateus do Sul manualmente (UTC-3) para garantir estabilidade
+        rondonia_tz = timezone(timedelta(hours=-3))
         
         while True:
             try:

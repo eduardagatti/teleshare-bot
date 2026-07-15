@@ -71,7 +71,7 @@ Each redirection can have a primary link and backup links. The system periodical
 
 ### Scheduled Messages
 - `once`: Single future send
-- `daily`: Recurring, timezone is UTC-4 (Rondônia, Brazil) hardcoded in `teleshare.py`
+- `daily`: Recurring, timezone is UTC-3 (São Mateus do Sul, Brazil) hardcoded in `teleshare.py`
 - Stored in `scheduled_messages` PostgreSQL table; state is checked every loop iteration
 
 ### 2FA Login Flow
