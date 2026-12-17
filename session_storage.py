@@ -41,7 +41,7 @@ class SessionStorage:
             password=db_params['password'],
             host=db_params['host'],
             port=db_params['port'],
-            sslmode='require'
+            sslmode=os.environ.get('DB_SSLMODE', 'require')
         )
 
     def init_db(self):

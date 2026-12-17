@@ -6,6 +6,12 @@
 
 ---
 
+### 🖥️ Painel
+
+Canais, horários, copys, publicações e links em uma tela só. Veja [docs/GUIA_PAINEL.md](docs/GUIA_PAINEL.md) e [docs/API_CLICKLI.md](docs/API_CLICKLI.md).
+
+---
+
 ### 🔥 Destaques da Nova Versão
 
 1.  🛡️ **Sistema "Bala na Agulha" (Link Backup):**
@@ -66,6 +72,7 @@ Este bot foi otimizado para rodar no Heroku com o Add-on **Heroku Postgres**.
 * `API_HASH`: Seu Hash alfanumérico.
 * `BOT_TOKEN`: Token gerado pelo @BotFather.
 * `DATABASE_URL`: URL de conexão do PostgreSQL.
+* `PAINEL_SENHA`: Senha do painel (mínimo de 10 caracteres).
 
 #### Instalação Local
 1.  Instale as dependências: `pip install -r requirements.txt`.

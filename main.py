@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import psutil
 import time
 from config import API_ID, API_HASH, BOT_TOKEN, REDIRECTIONS_FILE, USERS_FILE, SESSIONS_DIR, DATABASE_URL
@@ -7,6 +8,7 @@ from teleshare import TeleShare
 from telethon import TelegramClient
 from handlers.commands import setup_command_handlers
 from handlers.messages import setup_message_handlers
+from painel.servidor import Painel
 
 logging.basicConfig(
     level=logging.INFO,
@@ -31,7 +33,7 @@ def test_db_connection():
         import psycopg2
         if db_url.startswith('postgres://'):
             db_url = db_url.replace('postgres://', 'postgresql://', 1)
-        conn = psycopg2.connect(db_url, sslmode='require')
+        conn = psycopg2.connect(db_url, sslmode=os.environ.get('DB_SSLMODE', 'require'))
         cursor = conn.cursor()
         cursor.execute('SELECT 1')
         cursor.fetchone()
@@ -86,20 +88,25 @@ async def main():
         teleshare.storage.redirections = backup_redirections
         teleshare.storage.save_data()
     await setup_command_handlers(bot_client, teleshare.storage, teleshare)
-    logger.info(f"Bot TeleShare iniciado com token: {BOT_TOKEN[:10]}...")
+    logger.info(f"Bot TeleShare iniciado com token: {BOT_TOKEN.split(':')[0]}")
     await teleshare.backup_all_data()
     logger.info("Backup inicial realizado")
+    painel = Painel(teleshare)
+    await painel.abrir()
     try:
         await asyncio.gather(
             teleshare.run(),
             bot_client.run_until_disconnected(),
             monitor_resources(),
-            periodic_backup(teleshare)
+            periodic_backup(teleshare),
+            painel.rodar()
         )
     except Exception as e:
         logger.error(f"Erro na execução principal: {e}")
-        await asyncio.sleep(5)
-        return await main()
+    finally:
+        await painel.fechar()
+    await asyncio.sleep(5)
+    return await main()
 
 if __name__ == "__main__":
     asyncio.run(main())

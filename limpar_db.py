@@ -2,9 +2,8 @@ import os
 import psycopg2
 from urllib.parse import urlparse
 
-# URL do seu banco de dados (que você mandou no exemplo)
-# Se essa URL mudar no futuro, pegue a nova no comando: heroku config:get DATABASE_URL
-DB_URL = "postgres://u144tvjabmmpk1:p78e2a6298a5f419ed171947fdbdb70e5c10bd29f6d15767bf91ff5856546632d@c6sfjnr30ch74e.cluster-czrs8kj4isg7.us-east-1.rds.amazonaws.com:5432/d7ge590arsdh5t"
+# A URL vem da variável de ambiente: nunca escreva a senha do banco no código.
+DB_URL = os.environ["DATABASE_URL"]
 
 def limpar_tudo():
     print("Iniciando limpeza completa do banco de dados...")

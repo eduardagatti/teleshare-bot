@@ -26,8 +26,7 @@ from telethon.tl.types import (
     InputPhoto, InputDocument,
     DocumentAttributeVideo, DocumentAttributeAudio
 )
-from telethon.tl.functions.messages import CheckChatInviteRequest
-from telethon.tl.functions.contacts import ResolveUsernameRequest # Importação essencial para checagem real
+from painel.links import normalizar, verificar
 
 logger = logging.getLogger(__name__)
 
@@ -299,59 +298,15 @@ class TeleShare:
         swaps_occurred = [] # Lista de dicionários {'original': '...', 'new': '...'}
         
         for original_link, backup_link in backups_config.items():
-            is_active = True
-            
+            # Só troca quando há prova de que o link caiu. Limite do Telegram (FloodWait)
+            # ou falha de rede não contam como queda.
             try:
-                # Normalização: Remove protocolo e espaços para análise
-                clean_link = original_link.replace("https://", "").replace("http://", "").strip()
-                
-                if "joinchat" in clean_link or clean_link.startswith("t.me/+"):
-                    # É link de convite privado
-                    if '+' in clean_link:
-                        hash_invite = clean_link.split('+')[-1]
-                    else:
-                        hash_invite = clean_link.split('joinchat/')[-1]
-                    
-                    try:
-                        await client(CheckChatInviteRequest(hash_invite))
-                    except (ValueError, Exception):
-                        # Se der erro (InviteHashExpired, InviteHashInvalid), o link caiu
-                        is_active = False
-                else:
-                    # É username público (ex: t.me/canal, telegram.me/bot, @usuario)
-                    # Extrai apenas o username, ignorando o resto
-                    if "t.me/" in clean_link:
-                        parts = clean_link.split("t.me/")
-                        username = parts[-1].split("/")[0]
-                    elif "telegram.me/" in clean_link:
-                        parts = clean_link.split("telegram.me/")
-                        username = parts[-1].split("/")[0]
-                    else:
-                        # Tenta pegar a primeira parte se não tiver domínio explícito
-                        parts = [clean_link] # Fallback
-                        username = clean_link.split("/")[0]
-
-                    # Remove query params (?start=...)
-                    username = username.split('?')[0]
-                    
-                    # --- CORREÇÃO IMPORTANTE AQUI ---
-                    # Remove o @ se estiver presente, pois a API ResolveUsernameRequest rejeita @
-                    if username.startswith('@'):
-                        username = username[1:]
-                    # --------------------------------
-                    
-                    try:
-                        # ResolveUsernameRequest força a checagem na API
-                        # Evita checar caminhos complexos que não são usernames
-                        if '/' not in username and username:
-                            await client(ResolveUsernameRequest(username))
-                    except (ValueError, Exception) as e:
-                        logger.warning(f"Link {original_link} (user: {username}) falhou na checagem: {e}")
-                        is_active = False
-                        
-            except Exception as e:
-                logger.warning(f"Erro genérico ao verificar link {original_link}: {e}. Assumindo inativo.")
-                is_active = False
+                estado, motivo = await verificar(client, normalizar(original_link))
+            except ValueError:
+                estado, motivo = "incerto", "link em formato desconhecido"
+            is_active = estado != "caiu"
+            if estado == "incerto":
+                logger.warning(f"Não deu para verificar {original_link}: {motivo}. Mantendo o link.")
 
             if not is_active:
                 logger.info(f"🚨 Link CAIU: {original_link}. Substituindo por: {backup_link}")

@@ -1,0 +1,10 @@
+.env
+*.session
+*.session-journal
+*.dump
+*.log
+__pycache__/
+.venv/
+sessions/
+data/*
+!data/.gitkeep

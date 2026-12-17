@@ -22,6 +22,7 @@ API_ID=<Telegram app ID>
 API_HASH=<Telegram app hash>
 BOT_TOKEN=<BotFather token>
 DATABASE_URL=postgres://user:pass@host:5432/dbname
+PAINEL_SENHA=<panel password, 10+ chars>
 ```
 
 ## Architecture
@@ -55,6 +56,9 @@ DATABASE_URL=postgres://user:pass@host:5432/dbname
 | `utils/transformations.py` | Text/regex replacements, image watermarking |
 | `config.py` | Loads env vars via python-dotenv |
 
+### Panel (`painel/`)
+Runs inside the bot process (aiohttp), started from `main.py`. `banco.py` holds tables and the copy/publication draw, `motor.py` the posting loop, `links.py` link checks and the clickli API client, `servidor.py` the HTTP API, `web/` the UI. A slot is reserved in `painel_posts` (unique) before sending, so it never posts twice. Only errors listed in `links.MORTE` count as a dead link.
+
 ## Important Patterns
 
 ### UTF-16 Entity Offsets
@@ -81,7 +85,7 @@ When connecting a userbot, the bot guides the user through phone → code → op
 
 Heroku `Procfile`:
 ```
-worker: chmod -R 777 ./data && python main.py
+web: chmod -R 777 ./data && python main.py
 ```
 
 PostgreSQL tables are created automatically on first run. SSL is required for the DB connection (`sslmode=require` in `session_storage.py`).
